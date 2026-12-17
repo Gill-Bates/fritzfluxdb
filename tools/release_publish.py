@@ -4,11 +4,12 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Assemble, verify and promote the multi-arch release index on Docker Hub.
+"""Assemble, verify and publish the multi-arch release index on Docker Hub.
 `digest` records a pushed image digest, `assemble` builds and checks the index from
-digests, `candidate` publishes it under a candidate tag and reads it back, and
-`promote` adds the version tag and moves latest from the verified digest;
-`resolve` reads a published version back into its index and per-platform digests.
+digests, `publish` writes it to the version tag (a rebuild replaces the previous index)
+and reads it back, and `latest` moves latest from the verified digest when the version
+is the newest stable release; `resolve` reads a published version back into its index
+and per-platform digests.
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ from release_newest import (
     VERSION_RE,
     ToolError,
     compare_with_published,
-    is_candidate,
     list_tags,
 )
 
@@ -198,14 +198,17 @@ def run_assemble(args: argparse.Namespace) -> dict[str, str]:
     return {}
 
 
-def run_candidate(args: argparse.Namespace) -> dict[str, str]:
-    if not is_candidate(args.candidate):
-        raise ToolError(f"'{args.candidate}' is not a candidate tag")
+def run_publish(args: argparse.Namespace) -> dict[str, str]:
+    """Write the verified index to the version tag; an existing tag is replaced."""
+    version = os.environ.get("VERSION", "")
+    if not VERSION_RE.match(version):
+        raise ToolError(f"VERSION '{version}' is not a release version")
     entries = matrix_entries(os.environ.get("MATRIX", ""))
     work = Path(args.work_dir)
     sources = work.joinpath("sources.txt").read_text(encoding="utf-8").split()
     verified = json.loads(work.joinpath("index.json").read_text(encoding="utf-8"))
-    ref = f"{args.image}:{args.candidate}"
+    ref = f"{args.image}:{version}"
+    previous = existing_digest(ref)
     docker("buildx", "imagetools", "create", "--tag", ref, *sources)
     # The registry's copy is what gets verified, not this job's own output.
     published = read_index(ref)
@@ -213,23 +216,27 @@ def run_candidate(args: argparse.Namespace) -> dict[str, str]:
         raise ToolError(f"{ref} differs from the verified index")
     require_platforms(published, entries)
     digest = image_digest(ref)
-    log("info", f"Candidate {ref} -> {digest}")
-    return {"candidate": args.candidate, "index_digest": digest}
+    if previous is not None and previous != digest:
+        log("info", f"Replaced {ref}: {previous} -> {digest}")
+    else:
+        log("info", f"Published {ref} -> {digest}")
+    return {"index_digest": digest}
 
 
-def ensure_tag(image: str, tag: str, digest: str, tags: list[str]) -> bool:
-    """Point a tag at the digest; an existing tag must already carry it. True if added."""
-    ref = f"{image}:{tag}"
-    current = existing_digest(ref)
-    if current is None and (tag in tags or tag in list_tags(image)):
-        raise ToolError(f"{ref} is listed in the registry but cannot be resolved")
-    if current is not None:
-        if current != digest:
-            raise ToolError(f"{ref} already exists with {current}, expected {digest}")
-        log("info", f"{ref} already carries {digest}")
-        return False
-    push_tag(image, tag, digest)
-    return True
+def run_latest(args: argparse.Namespace) -> dict[str, str]:
+    """Move latest to the verified index when VERSION is the newest stable release."""
+    if not DIGEST_RE.match(args.digest):
+        raise ToolError(f"'{args.digest}' is not a digest")
+    ref = f"{args.image}:{args.version}"
+    # Read again: the publish job's output is a hint until the registry confirms it.
+    if image_digest(ref) != args.digest:
+        raise ToolError(f"{ref} no longer resolves to {args.digest}")
+    outcome = compare_with_published(args.version, list_tags(args.image))
+    if outcome["is_newest_stable"] != "true":
+        log("info", f"Skipping 'latest' for {args.version}: not the newest stable release")
+        return {"latest_published": "false"}
+    move_latest(args.image, args.digest)
+    return {"latest_published": "true"}
 
 
 def push_tag(image: str, tag: str, digest: str) -> None:
@@ -239,32 +246,6 @@ def push_tag(image: str, tag: str, digest: str) -> None:
     if image_digest(ref) != digest:
         raise ToolError(f"{ref} does not resolve to {digest} after the push")
     log("info", f"Pushed {ref} -> {digest}")
-
-
-def run_promote(args: argparse.Namespace) -> dict[str, str]:
-    if not DIGEST_RE.match(args.digest):
-        raise ToolError(f"'{args.digest}' is not a digest")
-    if not is_candidate(args.candidate):
-        raise ToolError(f"'{args.candidate}' is not a candidate tag")
-    entries = matrix_entries(os.environ.get("MATRIX", ""))
-    candidate_ref = f"{args.image}:{args.candidate}"
-    # Everything below is read from the registry again; earlier job outputs are hints.
-    if image_digest(candidate_ref) != args.digest:
-        raise ToolError(f"{candidate_ref} no longer resolves to {args.digest}")
-    require_platforms(read_index(candidate_ref), entries)
-    tags = list_tags(args.image)
-    outcome = compare_with_published(args.version, tags)
-    added = ensure_tag(args.image, args.version, args.digest, tags)
-    moved = False
-    if outcome["is_newest_stable"] == "true":
-        move_latest(args.image, args.digest)
-        moved = True
-    else:
-        log(
-            "info",
-            f"Skipping 'latest' for {args.version}: not the newest stable release",
-        )
-    return {"version_tag_added": str(added).lower(), "latest_moved": str(moved).lower()}
 
 
 def move_latest(image: str, digest: str) -> None:
@@ -286,17 +267,15 @@ def build_parser() -> argparse.ArgumentParser:
     assemble.add_argument("--image", required=True)
     assemble.add_argument("--digests-dir", required=True)
     assemble.add_argument("--work-dir", required=True)
-    candidate = sub.add_parser(
-        "candidate", help="Publish the index as a candidate tag."
+    publish = sub.add_parser(
+        "publish", help="Write the verified index to the version tag (replacing it)."
     )
-    candidate.add_argument("--image", required=True)
-    candidate.add_argument("--candidate", required=True)
-    candidate.add_argument("--work-dir", required=True)
-    promote = sub.add_parser("promote", help="Add the version tag and move latest.")
-    promote.add_argument("--image", required=True)
-    promote.add_argument("--version", required=True)
-    promote.add_argument("--candidate", required=True)
-    promote.add_argument("--digest", required=True)
+    publish.add_argument("--image", required=True)
+    publish.add_argument("--work-dir", required=True)
+    latest = sub.add_parser("latest", help="Move latest when VERSION is the newest stable.")
+    latest.add_argument("--image", required=True)
+    latest.add_argument("--version", required=True)
+    latest.add_argument("--digest", required=True)
     resolve = sub.add_parser(
         "resolve", help="Resolve a published version to its platform digests."
     )
@@ -314,8 +293,8 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {
         "digest": run_digest,
         "assemble": run_assemble,
-        "candidate": run_candidate,
-        "promote": run_promote,
+        "publish": run_publish,
+        "latest": run_latest,
         "resolve": run_resolve,
     }
     try:

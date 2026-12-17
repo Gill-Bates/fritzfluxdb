@@ -12,8 +12,14 @@ from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import httpx
+import httpx2
 import pytest
+from gillbates_questdb_client import (
+    MAX_QUERY_URL_BYTES,
+    QuestDBQueryError,
+    QuestDBStatementTooLongError,
+    exec_query_string,
+)
 
 import app.influxdb.handler as handler_module
 from app.influxdb.config import (
@@ -22,14 +28,10 @@ from app.influxdb.config import (
 )
 from app.influxdb.handler import (
     QUESTDB_EVENT_UPSERT_KEYS,
-    QUESTDB_MAX_QUERY_URL_BYTES,
     QUESTDB_ROLLUP_GROUP_COUNT,
     InfluxHandler,
     QuestDBMetricClass,
-    QuestDBStatementTooLongError,
-    _format_exc,
     questdb_events_table_name,
-    questdb_exec_query_string,
     questdb_expected_columns,
     questdb_metric_class,
     questdb_metrics_table_name,
@@ -41,6 +43,7 @@ from app.influxdb.handler import (
     questdb_rollup_view_name,
 )
 from app.utils.measurement import FritzMeasurement, WritePrecision
+from tests.questdb_fake import fake_questdb, fake_write_client, status_error
 
 pytestmark = pytest.mark.usefixtures("no_database_env")
 
@@ -189,13 +192,13 @@ def test_earlier_schema_failure_does_not_inherit_a_permanent_rollup_failure():
     handler = make_handler()
     handler._rollup_failure_permanent = True
 
-    async def execute(query, *, auth=None):
+    async def execute(query):
         return {"dataset": []}
 
-    async def unavailable_events(*, auth=None):
+    async def unavailable_events():
         return False
 
-    handler._questdb_exec = execute
+    handler._questdb = fake_questdb(execute)
     handler._ensure_questdb_events_table = unavailable_events
     assert asyncio.run(handler._ensure_questdb_schema()) is False
     assert handler._rollup_failure_permanent is False
@@ -220,7 +223,7 @@ def test_ready_rollup_is_idempotently_provisioned_and_validated():
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "table_columns(" in query:
             return view_columns_result(query)
@@ -230,7 +233,7 @@ def test_ready_rollup_is_idempotently_provisioned_and_validated():
             return {"dataset": [[90, "DAY"]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is True
     assert queries[0].startswith("CREATE MATERIALIZED VIEW IF NOT EXISTS")
@@ -244,7 +247,7 @@ def test_pending_initial_refresh_does_not_touch_any_ttl():
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "table_columns(" in query:
             return view_columns_result(query)
@@ -252,7 +255,7 @@ def test_pending_initial_refresh_does_not_touch_any_ttl():
             return {"dataset": [[queried_view(query), "fritzbox_AA1_metrics", "valid", 3, 8]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
     assert len(queries) == 2 * len(questdb_rollup_groups())
@@ -264,12 +267,12 @@ def test_unfinished_rollup_is_logged_by_its_status(caplog, view_status, level):
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if "materialized_views()" in query:
             return {"dataset": [[queried_view(query), "fritzbox_AA1_metrics", view_status, -1, 8]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     with caplog.at_level(logging.DEBUG):
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
 
@@ -282,10 +285,10 @@ def test_downsampling_sql_error_is_tolerated():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         raise RuntimeError("unsupported")
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
 
@@ -303,7 +306,7 @@ def finalize_exec(queries, raw_ttl, state, *, alter_fails=False):
     """Fake /exec that tracks the raw TTL so a verification read sees the applied value."""
     ttl = {"value": raw_ttl[0], "unit": raw_ttl[1]}
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "table_columns(" in query and "_rollup_" in query:
             return view_columns_result(query)
@@ -319,8 +322,8 @@ def finalize_exec(queries, raw_ttl, state, *, alter_fails=False):
             return {"dataset": [state] if state else []}
         if "SELECT table_name FROM tables()" in query:
             return {"dataset": [["_fritzfluxdb_downsampling"]]}
-        if query.startswith("SELECT id FROM tables()"):
-            return {"dataset": [[42]]}
+        if query.startswith("SELECT table_name, id FROM tables()"):
+            return {"dataset": [["fritzbox_AA1_metrics", 42]]}
         if "ttlValue" in query and "_rollup_" in query:
             return {"dataset": [[90, "DAY"]]}
         if "ttlValue" in query:
@@ -335,6 +338,11 @@ def finalize_exec(queries, raw_ttl, state, *, alter_fails=False):
     return fake_exec
 
 
+def finalize_client(*args, **kwargs):
+    return fake_questdb(finalize_exec(*args, **kwargs))
+
+
+
 def test_schema_shortens_raw_ttl_only_after_rollup_is_current(monkeypatch):
     handler = make_handler()
     queries = []
@@ -342,7 +350,7 @@ def test_schema_shortens_raw_ttl_only_after_rollup_is_current(monkeypatch):
         "app.influxdb.handler.questdb_expected_columns",
         lambda: {"cpu_temp": "LONG"},
     )
-    handler._questdb_exec = finalize_exec(queries, (0, None), None)
+    handler._questdb = fake_questdb(finalize_exec(queries, (0, None), None))
 
     assert asyncio.run(handler._ensure_questdb_schema()) is True
     raw_ttl_query = 'ALTER TABLE "fritzbox_AA1_metrics" SET TTL 7 DAYS;'
@@ -366,13 +374,13 @@ def test_schema_state_ttl_and_ownership_use_the_metrics_table_only(monkeypatch):
     handler = make_handler()
     queries = []
     monkeypatch.setattr("app.influxdb.handler.questdb_expected_columns", lambda: {"cpu_temp": "LONG"})
-    handler._questdb_exec = finalize_exec(queries, (0, None), None)
+    handler._questdb = fake_questdb(finalize_exec(queries, (0, None), None))
     assert asyncio.run(handler._ensure_questdb_schema()) is True
     assert any(q.startswith('CREATE TABLE IF NOT EXISTS "fritzbox_AA1_metrics" ') for q in queries)
     assert any(q.startswith('CREATE TABLE IF NOT EXISTS "fritzbox_AA1_events" ') for q in queries)
     assert not any('"fritzbox_AA1"' in q or "'fritzbox_AA1'" in q for q in queries)
     # The ownership id and the status row are keyed by the metrics table.
-    assert "SELECT id FROM tables() WHERE table_name = 'fritzbox_AA1_metrics';" in queries
+    assert "SELECT table_name, id FROM tables();" in queries
     assert any("measurement = 'fritzbox_AA1_metrics'" in q for q in queries)
     assert any("now(), 'fritzbox_AA1_metrics'," in q for q in queries if q.startswith("INSERT INTO"))
 
@@ -382,7 +390,7 @@ def test_ttl_of_a_foreign_status_row_id_is_not_adopted_for_the_metrics_table():
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
     # The managed flag is only trusted when the stored id equals the metrics table id (42).
-    handler._questdb_exec = finalize_exec(
+    handler._questdb = finalize_client(
         queries, (30, "DAY"), state_row(profile="low", raw_days=30, managed=True, table_id=7)
     )
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is True
@@ -393,7 +401,7 @@ def test_administrator_raw_ttl_is_kept_and_published_as_effective_history():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
-    handler._questdb_exec = finalize_exec(queries, (90, "DAY"), None)
+    handler._questdb = fake_questdb(finalize_exec(queries, (90, "DAY"), None))
 
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is True
     assert not any('ALTER TABLE "fritzbox_AA1_metrics" SET TTL' in query for query in queries)
@@ -408,7 +416,7 @@ def test_managed_raw_ttl_is_shortened_on_profile_change():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
-    handler._questdb_exec = finalize_exec(
+    handler._questdb = finalize_client(
         queries,
         (30, "DAY"),
         state_row(profile="low", raw_days=30, managed=True, table_id=42),
@@ -427,7 +435,7 @@ def test_failed_raw_ttl_change_publishes_no_active_state():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
-    handler._questdb_exec = finalize_exec(queries, (0, None), None, alter_fails=True)
+    handler._questdb = fake_questdb(finalize_exec(queries, (0, None), None, alter_fails=True))
 
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is False
     assert not any('INSERT INTO "_fritzfluxdb_downsampling"' in query for query in queries)
@@ -438,7 +446,7 @@ def test_disabled_downsampling_keeps_legacy_ttl_path(monkeypatch):
     queries = []
     monkeypatch.setattr("app.influxdb.handler.questdb_expected_columns", dict)
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "SELECT table_name FROM tables()" in query:
             return {"dataset": [["_fritzfluxdb_downsampling"]]}
@@ -448,7 +456,7 @@ def test_disabled_downsampling_keeps_legacy_ttl_path(monkeypatch):
             return {"dataset": [[90, "DAY"]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     assert asyncio.run(handler._ensure_questdb_schema()) is True
     assert not any("MATERIALIZED VIEW" in query for query in queries)
@@ -459,7 +467,7 @@ def test_disabling_publishes_versioned_state_without_changing_ttl():
     handler = make_handler(profile_name="")
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "SELECT table_name FROM tables()" in query:
             return {"dataset": [["_fritzfluxdb_downsampling"]]}
@@ -467,7 +475,7 @@ def test_disabling_publishes_versioned_state_without_changing_ttl():
             return {"dataset": [state_row(managed=True)]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     assert asyncio.run(handler._set_questdb_downsampling_state(
         enabled=False,
@@ -486,13 +494,13 @@ def test_repeated_state_does_not_append_duplicate_row():
     handler = make_handler()
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "LATEST ON timestamp" in query:
             return {"dataset": [state_row(managed=True)]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     assert asyncio.run(handler._set_questdb_downsampling_state(
         enabled=True,
@@ -512,15 +520,15 @@ def _state_with_table_id(stored_id, actual_id):
     handler = make_handler()
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "LATEST ON timestamp" in query:
             return {"dataset": [[*state_row(managed=True)[:7], stored_id]]}
-        if query.startswith("SELECT id FROM tables()"):
-            return {"dataset": [[actual_id]]}
+        if query.startswith("SELECT table_name, id FROM tables()"):
+            return {"dataset": [["fritzbox_AA1_metrics", actual_id]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     assert asyncio.run(handler._set_questdb_downsampling_state(
         enabled=True,
         profile_name="medium",
@@ -548,11 +556,11 @@ def test_owned_object_follows_configured_retention_and_unlimited_removes_ttl(cap
     handler = make_handler()
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         return {"dataset": [[90, "DAY"]]}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     with caplog.at_level("WARNING"):
         assert asyncio.run(handler._set_questdb_table_ttl("fritzbox_AA1_events", 7)) is True
@@ -581,7 +589,7 @@ def test_bounded_retry_completes_after_async_refresh():
     results = iter([False, True])
     attempts = []
 
-    async def fake_ensure(*, auth=None):
+    async def fake_ensure():
         attempts.append((handler.config.downsampling, "1m"))
         return next(results)
 
@@ -606,7 +614,7 @@ def test_bounded_retry_stops_after_configured_attempts():
     handler.downsampling_retry_interval = 0
     attempts = []
 
-    async def fake_ensure(*, auth=None):
+    async def fake_ensure():
         attempts.append(handler.config.downsampling)
         return False
 
@@ -624,7 +632,7 @@ def test_rollup_ttl_mismatch_after_retention_change_is_aligned():
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         if "table_columns(" in query:
             return view_columns_result(query)
@@ -634,7 +642,7 @@ def test_rollup_ttl_mismatch_after_retention_change_is_aligned():
             return {"dataset": [[30, "DAY"]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     asyncio.run(handler._finalize_questdb_downsampling("medium", profile))
     assert any(q.startswith("ALTER MATERIALIZED VIEW") and q.endswith("SET TTL 365 DAYS;") for q in queries)
@@ -649,13 +657,13 @@ def test_failed_schema_step_is_repaired_by_the_retry_without_reconnecting(monkey
     inner = finalize_exec(queries, (0, None), None)
     outage = {"active": True}
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if outage["active"] and "ADD COLUMN IF NOT EXISTS \"cpu_temp\"" in query:
             outage["active"] = False
             raise RuntimeError("temporary failure")
-        return await inner(query, auth=auth)
+        return await inner(query)
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
 
     async def exercise():
         with pytest.raises(RuntimeError):
@@ -685,12 +693,11 @@ def make_writer():
     handler.current_measurements_per_write = 10
     handler.posts = []
 
-    class Client:
-        async def post(self, url, *, params, content, auth):
-            handler.posts.append((params, content))
-            return SimpleNamespace(status_code=204)
+    def respond(request):
+        handler.posts.append((dict(request.url.params), request.content.decode()))
+        return httpx2.Response(204)
 
-    handler.client = Client()
+    handler.client = fake_write_client("questdb", respond)
     return handler
 
 
@@ -793,12 +800,12 @@ def test_every_group_statement_stays_small_regardless_of_column_count(monkeypatc
     groups = questdb_rollup_groups(columns)
 
     sizes = [
-        len(questdb_exec_query_string(questdb_rollup_ddl("fritzbox_50E63634FEA8", profile, 365, group, columns)))
+        len(exec_query_string(questdb_rollup_ddl("fritzbox_50E63634FEA8", profile, 365, group, columns)))
         for group in groups
     ]
 
     assert sum(len(members) for members in groups.values()) == count
-    assert max(sizes) <= ROLLUP_URL_TARGET_BYTES < QUESTDB_MAX_QUERY_URL_BYTES
+    assert max(sizes) <= ROLLUP_URL_TARGET_BYTES < MAX_QUERY_URL_BYTES
 
 
 def test_real_columns_fit_far_below_the_hard_limit_and_a_long_measurement_name():
@@ -808,7 +815,7 @@ def test_real_columns_fit_far_below_the_hard_limit_and_a_long_measurement_name()
     for group in questdb_rollup_groups():
         ddl = questdb_rollup_ddl(table, profile, 365, group)
         assert "\n" not in ddl
-        assert len(questdb_exec_query_string(ddl)) < 2_500
+        assert len(exec_query_string(ddl)) < 2_500
 
 
 def test_group_assignment_is_stable_complete_and_without_duplicates():
@@ -844,7 +851,7 @@ def test_provisioning_creates_every_group_view_and_one_failure_does_not_block_th
     failing = questdb_rollup_view_name(handler._questdb_metrics_table, profile, next(iter(groups)))
     created = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if query.startswith("CREATE MATERIALIZED VIEW"):
             created.append(re.search(r'EXISTS "([^"]+)"', query).group(1))
             if f'"{failing}"' in query:
@@ -857,7 +864,7 @@ def test_provisioning_creates_every_group_view_and_one_failure_does_not_block_th
             return {"dataset": [[90, "DAY"]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     with caplog.at_level("DEBUG"):
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
@@ -871,47 +878,15 @@ def test_provisioning_creates_every_group_view_and_one_failure_does_not_block_th
     assert set(handler._rollup_failures) == {failing}
 
 
-def test_oversized_statement_is_rejected_before_sending():
-    with pytest.raises(QuestDBStatementTooLongError):
-        questdb_exec_query_string("SELECT " + "x" * QUESTDB_MAX_QUERY_URL_BYTES)
-
-
-def test_http_status_error_log_text_omits_url_and_statement():
-    request = httpx.Request("GET", "https://db.example/exec?query=CREATE+MATERIALIZED+VIEW+secret")
-    response = httpx.Response(431, request=request)
-    exc = httpx.HTTPStatusError("Client error '431' for url '" + str(request.url) + "'", request=request, response=response)
-
-    text = _format_exc(exc)
-
-    assert text == "HTTPStatusError: HTTP 431 Request Header Fields Too Large"
-    assert "query" not in text and "db.example" not in text
-
-
-def test_questdb_exec_sends_statement_with_bounded_query_string():
-    handler = make_handler()
-    seen = {}
-
-    async def fake_get(path, params=None, auth=None):
-        seen["path"], seen["params"] = path, params
-        return httpx.Response(200, json={"ddl": "OK"}, request=httpx.Request("GET", "http://q"))
-
-    handler.client = SimpleNamespace(get=fake_get)
-
-    asyncio.run(handler._questdb_exec("SELECT 'a b';"))
-
-    assert seen["path"] == "/exec"
-    assert seen["params"] == "query=SELECT+%27a+b%27%3B"
-
-
 def test_repeated_rollup_failure_logs_error_once_and_is_permanent_on_431(caplog):
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
-    request = httpx.Request("GET", "https://db.example/exec?query=x")
+    request = httpx2.Request("GET", "https://db.example/exec?query=x")
 
-    async def fake_exec(query, *, auth=None):
-        raise httpx.HTTPStatusError("boom", request=request, response=httpx.Response(431, request=request))
+    async def fake_exec(query):
+        raise httpx2.HTTPStatusError("boom", request=request, response=httpx2.Response(431, request=request))
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     with caplog.at_level("DEBUG"):
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
@@ -922,35 +897,22 @@ def test_repeated_rollup_failure_logs_error_once_and_is_permanent_on_431(caplog)
     assert handler._rollup_failure_permanent is True
 
 
-def test_questdb_exec_reports_sql_error_of_http_400():
-    handler = make_handler()
-
-    async def fake_get(path, params=None, auth=None):
-        return httpx.Response(400, json={"error": "table does not exist", "position": 7},
-                              request=httpx.Request("GET", "http://q/exec?query=secret"))
-
-    handler.client = SimpleNamespace(get=fake_get)
-
-    with pytest.raises(RuntimeError, match="table does not exist at position 7"):
-        asyncio.run(handler._questdb_exec("SELECT 1"))
-
-
 def test_oversized_rollup_logs_kind_length_and_view_without_url(caplog, monkeypatch):
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
-    monkeypatch.setattr(handler_module, "QUESTDB_MAX_QUERY_URL_BYTES", 100)
+    monkeypatch.setattr(handler_module, "questdb_rollup_ddl", lambda *args: "CREATE MATERIALIZED VIEW " + "x" * 9_000)
 
-    async def fail(*args, **kwargs):
+    def fail(query):
         raise AssertionError("an oversized statement must not be sent")
 
-    handler.client = SimpleNamespace(get=fail)
+    handler._questdb = fake_questdb(fail)
     with caplog.at_level("DEBUG"):
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
 
     message = next(r.getMessage() for r in caplog.records if r.levelname == "ERROR")
     view_name = questdb_rollup_view_name(handler._questdb_metrics_table, profile, next(iter(questdb_rollup_groups())))
     assert view_name in message and "CREATE MATERIALIZED VIEW" in message
-    assert "bytes URL-encoded, limit is 100" in message
+    assert f"limit is {MAX_QUERY_URL_BYTES}" in message
     assert "SELECT" not in message and "http" not in message
     assert handler._rollup_failure_permanent is True
 
@@ -970,23 +932,16 @@ def test_unfavorable_distribution_hits_the_hard_limit_with_a_clear_message(monke
     ddl = questdb_rollup_ddl("fritzbox_AA1_metrics", profile, 365, 0, columns)
 
     with pytest.raises(QuestDBStatementTooLongError, match="request is .* limit is 8000"):
-        questdb_exec_query_string(ddl)
-
-
-def test_request_target_counts_the_exec_path():
-    sql = "x" * (QUESTDB_MAX_QUERY_URL_BYTES - len("query=") - len("/exec?"))
-    assert questdb_exec_query_string(sql)
-    with pytest.raises(QuestDBStatementTooLongError):
-        questdb_exec_query_string(sql + "x")
+        exec_query_string(ddl)
 
 
 def test_group_reserve_against_the_limit_is_reported():
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     sizes = [
-        len("/exec?") + len(questdb_exec_query_string(questdb_rollup_ddl("fritzbox_" + "A" * 120, profile, 365, g)))
+        len("/exec?") + len(exec_query_string(questdb_rollup_ddl("fritzbox_" + "A" * 120, profile, 365, g)))
         for g in questdb_rollup_groups()
     ]
-    assert QUESTDB_MAX_QUERY_URL_BYTES - max(sizes) > 6_000
+    assert MAX_QUERY_URL_BYTES - max(sizes) > 6_000
 
 
 def test_only_missing_groups_are_retried_and_progress_is_logged(caplog):
@@ -997,7 +952,7 @@ def test_only_missing_groups_are_retried_and_progress_is_logged(caplog):
     failing = {"on": True}
     created = []
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if query.startswith("CREATE MATERIALIZED VIEW"):
             view = re.search(r'EXISTS "([^"]+)"', query).group(1)
             created.append(view)
@@ -1011,7 +966,7 @@ def test_only_missing_groups_are_retried_and_progress_is_logged(caplog):
             return {"dataset": [[90, "DAY"]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     with caplog.at_level("INFO"):
         assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
         failing["on"] = False
@@ -1034,14 +989,14 @@ def test_view_missing_a_column_is_not_ready_keeps_raw_ttl_and_recovers(caplog):
     inner = finalize_exec(queries, (7, "DAY"), None)
     handler._rollup_ready_views.clear()
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if "table_columns(" in query and f"_g{group:02d}_v1" in query and not state["complete"]:
             return {"dataset": [[c] for c in questdb_rollup_view_columns(groups[group]) if c != lacking]}
         if "min(timestamp)" in query:
             return {"dataset": [["2026-11-08T10:00:00.000000Z"]]}
-        return await inner(query, auth=auth)
+        return await inner(query)
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     with caplog.at_level("INFO"):
         assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is False
         assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is False
@@ -1070,14 +1025,14 @@ def test_permanent_group_failure_is_skipped_while_other_groups_are_retried():
     perm, temp = ordered[0], ordered[1]
     sent = []
     state = {"temp_fails": True}
-    request = httpx.Request("GET", "https://db.example/exec?query=x")
+    request = httpx2.Request("GET", "https://db.example/exec?query=x")
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if query.startswith("CREATE MATERIALIZED VIEW"):
             view = re.search(r'EXISTS "([^"]+)"', query).group(1)
             sent.append(view)
             if view.endswith(f"_g{perm:02d}_v1"):
-                raise httpx.HTTPStatusError("x", request=request, response=httpx.Response(431, request=request))
+                raise httpx2.HTTPStatusError("x", request=request, response=httpx2.Response(431, request=request))
             if view.endswith(f"_g{temp:02d}_v1") and state["temp_fails"]:
                 raise RuntimeError("down")
         if "table_columns(" in query:
@@ -1088,7 +1043,7 @@ def test_permanent_group_failure_is_skipped_while_other_groups_are_retried():
             return {"dataset": [[90, "DAY"]]}
         return {"ddl": "OK"}
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     assert asyncio.run(handler._ensure_questdb_downsampling(profile)) is False
     assert handler._rollup_failure_permanent is False  # the temporary failure is still worth retrying
     state["temp_fails"] = False
@@ -1106,14 +1061,14 @@ def test_permanent_group_failure_keeps_raw_ttl_unchanged():
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
     inner = finalize_exec(queries, (90, "DAY"), None)
-    request = httpx.Request("GET", "https://db.example/exec?query=x")
+    request = httpx2.Request("GET", "https://db.example/exec?query=x")
 
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if query.startswith("CREATE MATERIALIZED VIEW") and "_g00_v1" in query:
-            raise httpx.HTTPStatusError("x", request=request, response=httpx.Response(431, request=request))
-        return await inner(query, auth=auth)
+            raise httpx2.HTTPStatusError("x", request=request, response=httpx2.Response(431, request=request))
+        return await inner(query)
 
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is False
     assert not any('SET TTL' in q and '"fritzbox_AA1_metrics"' in q for q in queries)
     assert not any("INSERT INTO" in q for q in queries)
@@ -1121,15 +1076,16 @@ def test_permanent_group_failure_keeps_raw_ttl_unchanged():
 
 def _managed_check(state, table_id_result, *, id_query_fails=False):
     handler = make_handler()
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         if "LATEST ON timestamp" in query:
             return {"dataset": [state] if state else []}
-        if query.startswith("SELECT id FROM tables()"):
+        if query.startswith("SELECT table_name, id FROM tables()"):
             if id_query_fails:
-                raise RuntimeError("unreadable")
-            return {"dataset": [[table_id_result]] if table_id_result is not None else []}
+                return RuntimeError("unreadable")
+            rows = [[handler._questdb_metrics_table, table_id_result]] if table_id_result is not None else []
+            return {"dataset": rows}
         return {"ddl": "OK"}
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     return asyncio.run(handler._questdb_raw_ttl_is_managed())
 
 
@@ -1150,7 +1106,7 @@ def test_administrator_ttl_of_a_recreated_table_is_not_shortened():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
-    handler._questdb_exec = finalize_exec(
+    handler._questdb = finalize_client(
         queries, (30, "DAY"), state_row(profile="low", raw_days=30, managed=True, table_id=10))
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is True
     assert not any("SET TTL" in q and "_rollup_" not in q and "_events" not in q for q in queries)
@@ -1159,10 +1115,10 @@ def test_administrator_ttl_of_a_recreated_table_is_not_shortened():
 def test_fresh_state_table_is_created_with_table_id_and_schema_version_1():
     handler = make_handler()
     queries = []
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         return {"dataset": []}
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     assert asyncio.run(handler._read_questdb_downsampling_state()) == []
     assert queries[0].startswith('CREATE TABLE IF NOT EXISTS "_fritzfluxdb_downsampling"')
     assert "schema_version LONG" in queries[0] and "table_id LONG" in queries[0]
@@ -1175,32 +1131,29 @@ def test_all_downsampling_schema_versions_are_1():
     assert questdb_rollup_view_name("fritzbox_AA1_metrics", profile, 0) == "fritzbox_AA1_metrics_rollup_1m_g00_v1"
     queries = []
     handler = make_handler()
-    async def fake_exec(query, *, auth=None):
+    async def fake_exec(query):
         queries.append(query)
         return {"dataset": []}
-    handler._questdb_exec = fake_exec
+    handler._questdb = fake_questdb(fake_exec)
     asyncio.run(handler._set_questdb_downsampling_state(enabled=False))
     insert = next(q for q in queries if q.startswith("INSERT INTO"))
     assert "'', 1, false" in insert
-def _http_handler(responses):
+def _http_handler(answer):
     handler = make_handler()
-    async def fake_get(path, params=None, auth=None):
-        status, body = responses(params)
-        return httpx.Response(status, json=body, request=httpx.Request("GET", "http://q"))
-    handler.client = SimpleNamespace(get=fake_get)
+    handler._questdb = fake_questdb(lambda query: answer)
     handler.name = "QuestDB"
     return handler
 
 
 @pytest.mark.parametrize("status", [401, 403])
 def test_ddl_rejected_with_401_or_403_is_a_permanent_config_error(status):
-    handler = _http_handler(lambda params: (status, {}))
+    handler = _http_handler(status_error(status))
     with pytest.raises(handler_module.DatabaseConfigError):
         asyncio.run(handler._questdb_exec("CREATE TABLE x (a INT);"))
 
 
 def test_permission_error_during_schema_setup_is_not_swallowed():
-    handler = _http_handler(lambda params: (403, {}))
+    handler = _http_handler(status_error(403))
     with pytest.raises(handler_module.DatabaseConfigError):
         asyncio.run(handler._ensure_questdb_schema())
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
@@ -1212,7 +1165,7 @@ def test_rejected_credentials_in_background_retry_surface_on_next_write():
     handler = make_handler()
     handler.downsampling_retry_attempts = 3
     handler.downsampling_retry_interval = 0
-    async def rejected(*, auth=None):
+    async def rejected():
         raise handler_module.DatabaseConfigError("rejected")
     handler._ensure_questdb_schema = rejected
     asyncio.run(handler._retry_questdb_downsampling_setup())
@@ -1221,11 +1174,11 @@ def test_rejected_credentials_in_background_retry_surface_on_next_write():
 
 
 def test_503_stays_retryable_and_400_reports_the_sql_error_without_config_error():
-    handler = _http_handler(lambda params: (503, {}))
-    with pytest.raises(httpx.HTTPStatusError):
+    handler = _http_handler(status_error(503))
+    with pytest.raises(httpx2.HTTPStatusError):
         asyncio.run(handler._questdb_exec("SELECT 1;"))
-    handler = _http_handler(lambda params: (400, {"error": "bad syntax", "position": 3}))
-    with pytest.raises(RuntimeError, match="bad syntax"):
+    handler = _http_handler(RuntimeError("bad syntax"))
+    with pytest.raises(QuestDBQueryError, match="bad syntax"):
         asyncio.run(handler._questdb_exec("SELEC 1;"))
 
 

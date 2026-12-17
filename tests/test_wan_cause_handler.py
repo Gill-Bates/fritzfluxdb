@@ -12,11 +12,12 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from gillbates_fritzbox_client.tr064.discovery import service_key
+from gillbates_fritzbox_client.tr064.exceptions import TR064TransportError
+from gillbates_fritzbox_client.wan_watch import WanWatchUnavailableError
 
 from app.fritzbox.config import FritzBoxConfig
 from app.fritzbox.handler import FritzBoxHandler
-from app.fritzbox.tr064.discovery import service_key
-from app.fritzbox.wan_watch import WanWatchUnavailable
 from app.influxdb.handler import (
     InfluxHandler,
     QuestDBMetricClass,
@@ -62,7 +63,7 @@ class FakeBox:
     def call_action(self, service, action):
         self.calls.append((service, action))
         if self.fail:
-            raise ConnectionError("box unreachable")
+            raise TR064TransportError("box unreachable")
         if (service, action) in {("WANPPPConnection:1", "GetInfo"), ("WANIPConn", "GetStatusInfo")}:
             up = self.status == "Connected"
             return {
@@ -136,7 +137,7 @@ def test_router_restart_after_unreachable_box_is_confirmed():
     scenario.poll(0)
     scenario.poll(5)
     scenario.box.fail = True
-    with pytest.raises(WanWatchUnavailable):
+    with pytest.raises(WanWatchUnavailableError):
         scenario.poll(10)
     scenario.box.fail = False
     scenario.poll(60, link_start=40, router_start=30)
@@ -472,7 +473,7 @@ def test_session_set_to_none_between_cycles_does_not_end_the_loop():
 def test_back_off_on_unavailable_and_reset_after_success():
     class Watcher:
         def __init__(self):
-            self.results = [WanWatchUnavailable(), WanWatchUnavailable(), []]
+            self.results = [WanWatchUnavailableError(), WanWatchUnavailableError(), []]
 
         def poll_once(self, now_fn, monotonic_fn):
             item = self.results.pop(0) if self.results else []
@@ -488,7 +489,7 @@ def test_back_off_on_unavailable_and_reset_after_success():
 def test_back_off_is_capped():
     class Watcher:
         def poll_once(self, now_fn, monotonic_fn):
-            raise WanWatchUnavailable
+            raise WanWatchUnavailableError
 
     handler = make_handler(FakeBox())
     delays = run_loop(handler, [lambda: None] * 10, watcher=Watcher())
@@ -545,7 +546,7 @@ def test_cancellation_during_an_in_flight_poll_drains_it():
 def test_unavailable_watcher_is_logged_once_per_interval(caplog):
     class Watcher:
         def poll_once(self, now_fn, monotonic_fn):
-            raise WanWatchUnavailable
+            raise WanWatchUnavailableError
 
     handler = make_handler(FakeBox())
     with caplog.at_level(logging.INFO, logger=EVENT_LOGGER):
@@ -556,8 +557,13 @@ def test_unavailable_watcher_is_logged_once_per_interval(caplog):
 def test_unknown_duration_is_logged_and_never_stored_as_measured(caplog):
     from datetime import UTC, datetime
 
-    from app.fritzbox.wan_cause import CauseClass, Confidence, Detection, WanCauseResult
-    from app.fritzbox.wan_tracker import TrackerEvent
+    from gillbates_fritzbox_client.wan_cause import (
+        CauseClass,
+        Confidence,
+        Detection,
+        WanCauseResult,
+    )
+    from gillbates_fritzbox_client.wan_tracker import TrackerEvent
 
     at = datetime(2026, 11, 16, tzinfo=UTC)
     event = TrackerEvent(

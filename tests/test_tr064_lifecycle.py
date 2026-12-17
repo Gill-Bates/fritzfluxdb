@@ -12,16 +12,16 @@ import pickle
 import threading
 import time
 
-import httpx
+import httpx2
 import pytest
+from gillbates_fritzbox_client.tr064.exceptions import (
+    TR064ClientClosedError,
+    TR064Error,
+    TR064HttpUnauthorizedError,
+    TR064SoapFaultError,
+)
 
 from app.fritzbox.handler import SHUTDOWN_DRAIN_TIMEOUT, FritzBoxHandler
-from app.fritzbox.tr064.exceptions import (
-    TR064ClientClosed,
-    TR064Error,
-    TR064HttpUnauthorized,
-    TR064SoapFault,
-)
 from tests.fakebox import DigestVerifier, FakeFritzBox, attach_to_handler
 
 WAIT = 10.0
@@ -57,7 +57,7 @@ def test_shutdown_rejects_a_late_initial_connection_without_publishing_it(monkey
     assert all(client.closed for client in created)
 
 
-class SpyTransport(httpx.MockTransport):
+class SpyTransport(httpx2.MockTransport):
     """Counts how often the pool is closed."""
 
     def __init__(self, handler) -> None:
@@ -101,11 +101,11 @@ def test_calls_on_a_closed_client_raise_typed_error():
         lambda: client.call_action("DeviceInfo", "GetInfo"),
         lambda: client.has_action("DeviceInfo", "GetInfo"),
     ):
-        with pytest.raises(TR064ClientClosed):
+        with pytest.raises(TR064ClientClosedError):
             operation()
     undiscovered = box.tr064_client(discover=False)
     undiscovered.close()
-    with pytest.raises(TR064ClientClosed):
+    with pytest.raises(TR064ClientClosedError):
         undiscovered.discover()
     assert len(box.requests) == sent
     assert client.closed is True
@@ -125,7 +125,7 @@ def test_close_refuses_new_requests_and_lets_inflight_finish():
     client = box.tr064_client()
     entered, release = threading.Event(), threading.Event()
 
-    def hook(request: httpx.Request) -> None:
+    def hook(request: httpx2.Request) -> None:
         if request.method == "POST":
             entered.set()
             if not release.wait(WAIT):
@@ -137,14 +137,14 @@ def test_close_refuses_new_requests_and_lets_inflight_finish():
     worker.start()
     assert entered.wait(WAIT), "request never reached the box"
     client.close()
-    with pytest.raises(TR064ClientClosed):
+    with pytest.raises(TR064ClientClosedError):
         client.call_action("DeviceInfo", "GetInfo")
     release.set()
     worker.join(WAIT)
     assert not worker.is_alive()
     # The in-flight request either completed or failed typed; it never leaks an untyped error.
     assert len(outcome) == 1
-    assert isinstance(outcome[0], (dict, TR064ClientClosed))
+    assert isinstance(outcome[0], (dict, TR064ClientClosedError))
 
 
 def test_shutdown_drain_is_bounded_by_the_existing_timeout():
@@ -188,7 +188,7 @@ def test_scpd_loaded_once_under_contention():
 def test_failed_scpd_load_is_not_cached():
     box = FakeFritzBox()
     client = box.tr064_client()
-    box.raise_transport(httpx.ConnectError, path="/deviceinfo1SCPD.xml", times=1)
+    box.raise_transport(httpx2.ConnectError, path="/deviceinfo1SCPD.xml", times=1)
     with pytest.raises(TR064Error):
         client.call_action("DeviceInfo", "GetInfo")
     assert client.call_action("DeviceInfo", "GetInfo") == {}
@@ -227,7 +227,7 @@ def test_four_queries_watcher_and_reconnect_in_parallel():
             session = holder["current"]  # captured once per call, like query_service_data
             try:
                 value = session.call_action(alias, action)[field]
-            except TR064ClientClosed:
+            except TR064ClientClosedError:
                 continue  # typed: the caller re-reads the published session
             except BaseException as exc:  # noqa: BLE001 - anything untyped fails the test below
                 errors.append(exc)
@@ -260,7 +260,7 @@ def test_four_queries_watcher_and_reconnect_in_parallel():
     for box in (box_a, box_b):
         scpd_paths = [r.url.path for r in box.requests if r.url.path.endswith("SCPD.xml")]
         assert len(scpd_paths) == len(set(scpd_paths)), "an SCPD was fetched more than once"
-    with pytest.raises(TR064ClientClosed):
+    with pytest.raises(TR064ClientClosedError):
         session_a.call_action("DeviceInfo", "GetInfo")
 
 
@@ -275,11 +275,11 @@ def test_no_secret_in_logs_or_exceptions(caplog):
     texts = [repr(client), str(client)]
     for alias, action in (("DeviceInfo", "GetInfo"), ("Time:1", "GetInfo")):
         error = attempt(lambda alias=alias, action=action: client.call_action(alias, action))
-        assert isinstance(error, (TR064SoapFault, TR064HttpUnauthorized))
+        assert isinstance(error, (TR064SoapFaultError, TR064HttpUnauthorizedError))
         texts += [str(error), repr(error)]
     wrong = box.tr064_client(username="user", password="wrong-pw-never-in-logs", discover=False)
     error = attempt(wrong.discover)
-    assert isinstance(error, TR064HttpUnauthorized)
+    assert isinstance(error, TR064HttpUnauthorizedError)
     texts += [str(error), repr(wrong)]
     sent_headers = [header for header in (r.headers.get("authorization") for r in box.requests) if header]
     assert sent_headers

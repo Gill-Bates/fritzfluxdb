@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from types import SimpleNamespace
 
-import httpx
+import httpx2
 import pytest
 
 from app.fritzbox import service_definitions
@@ -58,8 +58,8 @@ def test_testmode_homeauto_sample_is_packaged_and_readable(monkeypatch):
 
 
 def test_homeauto_parser_error_omits_lua_session_id():
-    request = httpx.Request("GET", "https://fritz.box/data.lua?sid=sensitive-session-id")
-    response = httpx.Response(500, request=request)
+    request = httpx2.Request("GET", "https://fritz.box/data.lua?sid=sensitive-session-id")
+    response = httpx2.Response(500, request=request)
 
     with pytest.raises(ValueError) as error:
         homeauto.prepare_response_data(response)

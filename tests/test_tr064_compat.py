@@ -14,8 +14,11 @@ is an assumption from the library structure, not a capture of a real box.
 import ast
 
 import pytest
+from gillbates_fritzbox_client.tr064.exceptions import (
+    TR064ActionNotFoundError,
+    TR064ServiceNotFoundError,
+)
 
-from app.fritzbox.tr064.exceptions import TR064ActionNotFound, TR064ServiceNotFound
 from app.utils.measurement import FritzMeasurement
 from tests.fakebox import FakeFritzBox, FakeService
 
@@ -75,8 +78,8 @@ DEVIATIONS: dict[tuple[str, str], dict[str, tuple[str, str] | None]] = {
     },
 }
 NEW_EXCEPTIONS = {
-    ("WANDSLInterfaceConfig", "X_AVM_DE_GetDSLDiagnoseInfo"): TR064ActionNotFound,
-    ("WANPPPConnection:2", "GetInfo"): TR064ServiceNotFound,
+    ("WANDSLInterfaceConfig", "X_AVM_DE_GetDSLDiagnoseInfo"): TR064ActionNotFoundError,
+    ("WANPPPConnection:2", "GetInfo"): TR064ServiceNotFoundError,
 }
 
 

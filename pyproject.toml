@@ -13,19 +13,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fritzfluxdb"
-version = "2.0.0"
+version = "2.0.1"
 description = "Tiny daemon fetching FritzBox data into InfluxDB"
 readme = "README.md"
-requires-python = ">=3.13"
-license = "MIT"
+requires-python = ">=3.14,<3.15"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
 authors = [{ name = "Gill-Bates" }]
 urls = { Homepage = "https://github.com/Gill-Bates/fritzfluxdb" }
 
+# The gillbates-* packages come from tags of the private python-libraries repository, so
+# installing them needs git and read access (no credentials belong in this file).
 dependencies = [
-    "defusedxml==0.7.1",
-    "httpx==0.28.1",
-    "pydantic==2.14.3",
-    "xmltodict==1.0.4",
+    "gillbates-fritzbox-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-fritzbox-client-v0.3.3#subdirectory=packages/fritzbox-client",
+    "gillbates-influxdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-influxdb-client-v0.15.1#subdirectory=packages/influxdb-client", # subdirectory=packages/influxdb-client
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.14.2#subdirectory=packages/logging", # subdirectory=packages/logging
+    "gillbates-questdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-questdb-client-v0.17.1#subdirectory=packages/questdb-client", # subdirectory=packages/questdb-client
+    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.14.1#subdirectory=packages/shutdown-handler", # subdirectory=packages/shutdown-handler
+    "httpx2==2.18.1",
+    "pydantic==2.14.4",
+    "xmltodict==1.1.1",
 ]
 
 [project.scripts]
@@ -33,17 +40,15 @@ fritzflux-cli = "app.utils.questdb_admin:main"
 
 [project.optional-dependencies]
 dev = [
+    "packaging==26.4",
     "pytest==9.2.0",
     "pytest-randomly==5.1.0",
-    "pytest-xdist==3.8.0",
-    "ruff==0.17.5",
+    "pytest-xdist==3.9.0",
+    "ruff==0.17.8",
+    "tomlkit==0.15.3",
 ]
 docs = [
-    "mkdocs==1.6.1",
-    "mkdocs-git-revision-date-localized-plugin==1.7.0",
-    "mkdocs-material==9.8.1",
-    "mkdocs-minify-plugin==0.8.0",
-    "pymdown-extensions==13.1",
+    "zensical==0.1.7",
 ]
 
 [tool.setuptools.packages.find]
@@ -55,8 +60,8 @@ include = ["app*"]
 [tool.ruff]
 # Keep the local and CI checks on the same Ruff version and Python target.
 # Formatting (`ruff format`) is not a gate; only `ruff check .` is enforced.
-required-version = "==0.17.5"
-target-version = "py313"
+required-version = "==0.17.8"
+target-version = "py314"
 extend-exclude = ["__pycache__", ".venv", "venv", "site", "*.egg-info"]
 
 [tool.ruff.lint]
@@ -66,8 +71,6 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E501", "EXE001"]
 
 [tool.ruff.lint.per-file-ignores]
-# The ASCII-art banner string keeps its trailing spaces as part of the output.
-"app/fritzbox/banner.py" = ["W291"]
 # Imports must follow the list definitions: they register service definitions.
 "app/fritzbox/service_definitions/__init__.py" = ["E402"]
 

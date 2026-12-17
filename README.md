@@ -22,7 +22,7 @@
     <img src="https://img.shields.io/docker/pulls/giiibates/fritzfluxdb" alt="Docker Pulls">
   </a>
   <a href="https://github.com/Gill-Bates/fritzfluxdb/blob/main/LICENSE">
-    <img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT">
+    <img src="https://img.shields.io/badge/license-MPL%202.0-green" alt="License: MPL-2.0">
   </a>
   <a href="https://hub.docker.com/r/giiibates/fritzfluxdb/tags">
     <img src="https://img.shields.io/badge/platform-amd64%20%7C%20arm64-blue?logo=docker&logoColor=white" alt="Multi-arch: amd64, arm64">
@@ -46,9 +46,6 @@
 <p align="center">
   <img src=".github/img/dashboard_1.png" alt="Grafana system dashboard showing FritzBox connection, CPU, RAM and traffic panels" width="800">
 </p>
-
-This fork runs on Python 3.13, writes through a single `httpx` client, and backs off exponentially
-on HTTP errors. See the [comparison with the original](https://gill-bates.github.io/fritzfluxdb/development/fork-comparison/).
 
 ## Quick Start
 
@@ -76,12 +73,14 @@ reachable from the container. For a local Python run, see
 - [Environment variables](https://gill-bates.github.io/fritzfluxdb/configuration/environment/)
 - [Storage backends](https://gill-bates.github.io/fritzfluxdb/storage/overview/)
 - [Grafana dashboards](https://gill-bates.github.io/fritzfluxdb/monitoring/grafana/)
-- [Local development](https://gill-bates.github.io/fritzfluxdb/development/setup/)
+- [Local development](https://github.com/Gill-Bates/fritzfluxdb/blob/main/CONTRIBUTING.md)
 - [Changelog](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE) — © 2026 Gill-Bates
+fritzfluxdb is released under the [Mozilla Public License 2.0](LICENSE). The Docker image also contains
+proprietary `gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the
+image is allowed, any commercial use needs prior written permission from the copyright holder.
 
 ---
 

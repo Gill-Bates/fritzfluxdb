@@ -19,9 +19,11 @@ import subprocess
 import time
 import uuid
 from datetime import datetime
+from urllib.parse import urlsplit
 
-import httpx
+import httpx2
 import pytest
+from gillbates_questdb_client import AsyncQuestDBClient, QuestDBConfig
 
 from app.influxdb.handler import questdb_events_table_name
 from app.utils.measurement import FritzMeasurement
@@ -65,9 +67,9 @@ def _wait(url: str, params: dict | None = None) -> None:
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         try:
-            if httpx.get(url, params=params, timeout=3).status_code < 300:
+            if httpx2.get(url, params=params, timeout=3).status_code < 300:
                 return
-        except httpx.HTTPError:
+        except httpx2.HTTPError:
             pass
         time.sleep(1)
     pytest.fail(f"{url} did not become ready")
@@ -91,7 +93,7 @@ def _lines(version, measurements) -> str:
 def influx1(container_factory):
     url = container_factory(INFLUXDB_V1_IMAGE, 8086)
     _wait(f"{url}/ping")
-    httpx.post(f"{url}/query", params={"q": "CREATE DATABASE fritz"}).raise_for_status()
+    httpx2.post(f"{url}/query", params={"q": "CREATE DATABASE fritz"}).raise_for_status()
     return url
 
 
@@ -109,21 +111,21 @@ def influx2(container_factory):
 
 def _influx_write(version, url, payload):
     if version == 1:
-        resp = httpx.post(f"{url}/write", params={"db": "fritz", "precision": "ns"}, content=payload)
+        resp = httpx2.post(f"{url}/write", params={"db": "fritz", "precision": "ns"}, content=payload)
     else:
-        resp = httpx.post(f"{url}/api/v2/write", params={"org": "o", "bucket": "b", "precision": "ns"},
+        resp = httpx2.post(f"{url}/api/v2/write", params={"org": "o", "bucket": "b", "precision": "ns"},
                           content=payload, headers={"Authorization": f"Token {TOKEN}"})
     assert resp.status_code == 204, resp.text
 
 
 def _influx_count(version, url, field) -> int:
     if version == 1:
-        data = httpx.get(f"{url}/query", params={"db": "fritz", "q": f"SELECT count({field}) FROM fritzbox_AA1"}).json()
+        data = httpx2.get(f"{url}/query", params={"db": "fritz", "q": f"SELECT count({field}) FROM fritzbox_AA1"}).json()
         series = data["results"][0].get("series")
         return series[0]["values"][0][1] if series else 0
     flux = (f'from(bucket:"b") |> range(start:0) |> filter(fn:(r)=>r._field=="{field}") '
             "|> group() |> count()")
-    resp = httpx.post(f"{url}/api/v2/query", params={"org": "o"}, content=flux, headers={
+    resp = httpx2.post(f"{url}/api/v2/query", params={"org": "o"}, content=flux, headers={
         "Authorization": f"Token {TOKEN}", "Content-Type": "application/vnd.flux", "Accept": "application/csv"})
     rows = [line for line in resp.text.splitlines() if line.strip() and not line.startswith(",result")]
     return int(rows[-1].split(",")[-1]) if rows else 0
@@ -159,7 +161,7 @@ def test_influx_preserves_backslashes_in_tag_and_field_values(version, tag, infl
                                    additional_tags={"path": tag})
     _influx_write(version, url, _lines(version, [measurement]))
     if version == 1:
-        response = httpx.get(f"{url}/query", params={"db": "fritz", "q": 'SELECT "path", "escape_probe" FROM "fritzbox_AA1"'})
+        response = httpx2.get(f"{url}/query", params={"db": "fritz", "q": 'SELECT "path", "escape_probe" FROM "fritzbox_AA1"'})
         response.raise_for_status()
         series = response.json()["results"][0]["series"][0]
         rows = [dict(zip(series["columns"], row, strict=True)) for row in series["values"]]
@@ -168,7 +170,7 @@ def test_influx_preserves_backslashes_in_tag_and_field_values(version, tag, infl
         query = ('from(bucket: "b") |> range(start: 0) '
                  '|> filter(fn: (r) => r._measurement == "fritzbox_AA1" and r._field == "escape_probe") '
                  '|> keep(columns: ["path", "_value"])')
-        response = httpx.post(f"{url}/api/v2/query", params={"org": "o"}, content=query,
+        response = httpx2.post(f"{url}/api/v2/query", params={"org": "o"}, content=query,
                              headers={"Authorization": f"Token {TOKEN}", "Content-Type": "application/vnd.flux", "Accept": "application/csv"})
         response.raise_for_status()
         rows = list(csv.DictReader(line for line in response.text.splitlines() if line and not line.startswith("#")))
@@ -184,13 +186,13 @@ def questdb(container_factory):
 
 
 def _qdb_query(url, sql):
-    resp = httpx.get(f"{url}/exec", params={"query": sql}).json()
+    resp = httpx2.get(f"{url}/exec", params={"query": sql}).json()
     assert "error" not in resp, resp
     return resp.get("dataset", [])
 
 
 def _qdb_write(url, payload):
-    assert httpx.post(f"{url}/write", params={"precision": "s"}, content=payload).status_code == 204
+    assert httpx2.post(f"{url}/write", params={"precision": "s"}, content=payload).status_code == 204
 
 
 def _qdb_wait_rows(url, table, expected, where="true"):
@@ -223,7 +225,8 @@ def _qdb_handler(url, measurement):
     handler = make_handler("questdb")
     handler.config.measurement_name = measurement
     handler.config.data_retention_days = 0
-    handler.client = httpx.AsyncClient(base_url=url)
+    parts = urlsplit(url)
+    handler._questdb = handler.client = AsyncQuestDBClient(QuestDBConfig(host=parts.hostname, port=parts.port))
     return handler
 
 

@@ -15,9 +15,9 @@ import time
 from pathlib import Path
 
 import pytest
+from gillbates_fritzbox_client.tr064.deadline import MAX_REQUEST_SECONDS
 
 from app.fritzbox.handler import SHUTDOWN_DRAIN_TIMEOUT
-from app.fritzbox.tr064.deadline import MAX_REQUEST_SECONDS
 from app.influxdb.handler import BUFFER_FLUSH_TIMEOUT
 from app.main import QUEUE_DRAIN_TIMEOUT, SHUTDOWN_RESERVE
 

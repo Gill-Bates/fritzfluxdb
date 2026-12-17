@@ -4,7 +4,8 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-from app.fritzbox.model import FritzBoxLinkTypes
+from gillbates_fritzbox_client.model import FritzBoxLinkTypes
+
 from app.fritzbox.service_definitions import tr064_services
 
 read_interval = 60

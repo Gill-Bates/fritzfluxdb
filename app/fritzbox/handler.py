@@ -7,51 +7,59 @@
 import asyncio
 import hashlib
 import logging
+import math
 import re
 import ssl
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 
-import httpx
-
-from app.fritzbox import service_definitions
-from app.fritzbox.config import FritzBoxConfig
-from app.fritzbox.model import FritzBoxLinkTypes
-from app.fritzbox.service_handler import (
-    FritzBoxLuaService,
-    FritzBoxTR064Service,
+import httpx2
+from gillbates_fritzbox_client.model import FritzBoxLinkTypes
+from gillbates_fritzbox_client.tr064.client import TR064_VERIFY_TLS, TR064Client
+from gillbates_fritzbox_client.tr064.deadline import (
+    RequestDeadline,
+    read_bounded,
+    request_timeout,
 )
-from app.fritzbox.tr064.client import TR064_VERIFY_TLS, TR064Client
-from app.fritzbox.tr064.deadline import RequestDeadline, read_bounded, request_timeout
-from app.fritzbox.tr064.exceptions import (
-    TR064AccessDisabled,
-    TR064ActionNotFound,
-    TR064ClientClosed,
+from gillbates_fritzbox_client.tr064.exceptions import (
+    TR064AccessDisabledError,
+    TR064ActionNotFoundError,
+    TR064ClientClosedError,
     TR064ConnectError,
-    TR064ConnectTimeout,
+    TR064ConnectTimeoutError,
     TR064Error,
-    TR064HttpUnauthorized,
+    TR064HttpUnauthorizedError,
     TR064ProtocolError,
-    TR064ServiceNotFound,
+    TR064ServiceNotFoundError,
+    TR064TransportError,
     sanitize_text,
 )
-from app.fritzbox.tr064.xmlsafe import parse_xml
-from app.fritzbox.wan_cause import LIFETIME_S
-from app.fritzbox.wan_connection import (
+from gillbates_fritzbox_client.tr064.xmlsafe import parse_xml
+from gillbates_fritzbox_client.wan_cause import LIFETIME_S
+from gillbates_fritzbox_client.wan_connection import (
     DSL_STATUS_CALL,
     METADATA_REFRESH_S,
     OTHER_STATUS_CALL,
     resolve_link_type,
     resolve_status_call,
 )
-from app.fritzbox.wan_tracker import TrackerEvent
-from app.fritzbox.wan_watch import (
+from gillbates_fritzbox_client.wan_tracker import TrackerEvent
+from gillbates_fritzbox_client.wan_watch import (
     WanWatcher,
-    WanWatchUnavailable,
+    WanWatchUnavailableError,
+    parse_box_utc_offset,
     parse_connection_status,
     parse_last_error,
     parse_uptime,
+)
+
+from app.fritzbox import service_definitions
+from app.fritzbox.config import FritzBoxConfig
+from app.fritzbox.service_definitions.helpers import warn_rate_limited
+from app.fritzbox.service_handler import (
+    FritzBoxLuaService,
+    FritzBoxTR064Service,
 )
 from app.utils.common import PermanentConfigError, grab, parse_bool
 from app.utils.log import get_logger
@@ -71,6 +79,8 @@ REJECTION_ACCESS_DISABLED = "TR-064 access is disabled"
 
 # Pause between failed logins, so concurrent services do not hammer the box and trigger its login block.
 LOGIN_RETRY_COOLDOWN = 30.0
+# Cap for a box-reported login block: the box escalates in minutes, so one hour bounds a bogus value.
+MAX_LOGIN_BLOCK_SECONDS = 3600.0
 # Upper bound for the pause between TR-064 reconnects while the box is unreachable.
 MAX_RECONNECT_DELAY = 300.0
 # After a reconnect proved the login valid, all-401 cycles are classified as missing action rights
@@ -92,6 +102,11 @@ _BODY_FRAMING_HEADERS = frozenset({"content-encoding", "content-length", "transf
 # Upper bound for the WAN watch back-off while the box does not answer its status calls.
 WAN_WATCH_MAX_BACKOFF = 60.0
 WAN_WATCH_LOG_INTERVAL = 300.0
+# Consecutive transient failures of one service before they are reported above DEBUG. One failure
+# is usually a slow or busy box; three cover at least three polling cycles (about three minutes
+# at the default interval), so a short hiccup stays silent but a real outage is reported.
+SERVICE_FAILURES_BEFORE_REPORT = 3
+SERVICE_FAILURE_REPORT_INTERVAL = 300.0
 
 class FritzBoxHandlerBase:
     """
@@ -220,7 +235,31 @@ class FritzBoxHandlerBase:
 
         log.debug(message, *args)
 
+    def _report_service_health(self, service, failures_before, result):
+        """Escalate a persistent transient failure once, then rate limited; log the recovery once."""
+        if result is True:
+            if service.outage_reported:
+                service.outage_reported = False
+                log.info("%s service '%s' recovered after %d failed attempt(s)",
+                         self.name, service.name, failures_before)
+            return
+        if (
+            service.transient_failure is None
+            or self.shutting_down
+            or service.failure_count < SERVICE_FAILURES_BEFORE_REPORT
+        ):
+            return
+        service.outage_reported = True
+        warn_rate_limited(
+            (self.name, service.name, "service_failing"),
+            "%s service '%s' failed %d consecutive time(s), still retrying: %s",
+            self.name, service.name, service.failure_count, service.transient_failure,
+            interval=SERVICE_FAILURE_REPORT_INTERVAL,
+        )
+
     def _query_service_with_backoff(self, service):
+        failures_before = service.failure_count
+        service.transient_failure = None
         try:
             result = self.query_service_data(service)
         except Exception:  # noqa: BLE001 - one broken service must not take down the polling loop
@@ -234,6 +273,7 @@ class FritzBoxHandlerBase:
                 self.name, service.name, delay, service.failure_count,
             )
 
+        self._report_service_health(service, failures_before, result)
         return result
 
     @staticmethod
@@ -305,12 +345,12 @@ def _has_ssl_cause(exc: BaseException | None) -> bool:
 
 def _is_access_disabled(exc: Exception) -> bool:
     """True when the box answers without tr64desc.xml, i.e. 'Allow access for applications' is off."""
-    return isinstance(exc, TR064AccessDisabled)
+    return isinstance(exc, TR064AccessDisabledError)
 
 
 def _is_auth_failure(exc: Exception) -> bool:
     """True for an HTTP 401 after the digest exchange; a SOAP fault 401 or an HTTP 403 is no auth failure."""
-    return isinstance(exc, TR064HttpUnauthorized)
+    return isinstance(exc, TR064HttpUnauthorizedError)
 
 
 class FritzBoxHandler(FritzBoxHandlerBase):
@@ -469,7 +509,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
                     self.shutting_down = True
                     await self._drain_pending_queries(pending, SHUTDOWN_DRAIN_TIMEOUT)
                     raise
-                except WanWatchUnavailable:
+                except WanWatchUnavailableError:
                     self._log_transport_error(
                         ("wan_watch", "unavailable"), "WAN watch unavailable: session closed or requests failed; backing off"
                     )
@@ -573,7 +613,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
                 self._candidate = client
         if stop:
             client.close()
-            raise TR064ClientClosed("shutdown in progress")
+            raise TR064ClientClosedError("shutdown in progress")
 
     def _create_session(self, use_tls: bool, port: int) -> TR064Client:
         """Build and discover a client; the caller publishes it only after the login probe."""
@@ -609,13 +649,13 @@ class FritzBoxHandler(FritzBoxHandlerBase):
         try:
             candidate = self._create_session(True, port)
             self.config.tls_enabled = True
-        except TR064AccessDisabled as exc:
+        except TR064AccessDisabledError as exc:
             self._flag_access_disabled(exc)
             return
-        except TR064ClientClosed:
+        except TR064ClientClosedError:
             self._abort_login()
             return
-        except (TR064ConnectError, TR064ConnectTimeout) as exc:
+        except (TR064ConnectError, TR064ConnectTimeoutError) as exc:
             if self.shutting_down:
                 self._abort_login()
                 return
@@ -627,10 +667,10 @@ class FritzBoxHandler(FritzBoxHandlerBase):
             self.config.tls_enabled = False
             try:
                 candidate = self._create_session(False, self.config.port)
-            except TR064AccessDisabled as exc2:
+            except TR064AccessDisabledError as exc2:
                 self._flag_access_disabled(exc2)
                 return
-            except TR064ClientClosed:
+            except TR064ClientClosedError:
                 self._abort_login()
                 return
             except TR064Error as exc2:
@@ -649,7 +689,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
 
         try:
             device_info = candidate.call_action("DeviceInfo", "GetInfo")
-        except TR064ClientClosed:
+        except TR064ClientClosedError:
             candidate.close()
             self._abort_login()
             return
@@ -695,14 +735,9 @@ class FritzBoxHandler(FritzBoxHandlerBase):
             time_info = candidate.call_action("Time:1", "GetInfo")
             utc_after = datetime.now(UTC)
             local_str = (time_info or {}).get("NewCurrentLocalTime", "")
-            if local_str:
-                # deliberately naive: the offset against UTC is what we want to measure
-                local_dt = datetime.strptime(local_str[:19], "%Y-%m-%dT%H:%M:%S")
-                # Use midpoint of the two UTC samples to minimise request latency error
+            total_seconds = parse_box_utc_offset(local_str, utc_before, utc_after)
+            if total_seconds is not None:
                 utc_mid = utc_before + (utc_after - utc_before) / 2
-                raw_offset = local_dt - utc_mid.replace(tzinfo=None)
-                # Round to nearest minute (Fritz!Box offsets are always whole minutes)
-                total_seconds = round(raw_offset.total_seconds() / 60) * 60
                 sign = "+" if total_seconds >= 0 else "-"
                 abs_s = abs(total_seconds)
                 detected = f"UTC{sign}{abs_s // 3600:02d}:{(abs_s % 3600) // 60:02d}"
@@ -781,19 +816,19 @@ class FritzBoxHandler(FritzBoxHandlerBase):
 
             try:
                 call_result = session.call_action(service.name, action.name, action.params)
-            except TR064ServiceNotFound:
+            except TR064ServiceNotFoundError:
                 if self.discovery_done is False:
                     label = service.description or service.name
                     service_invalid_log(f"'{label}' not supported by this Fritz!Box — metrics skipped")
                     service.available = False
                 continue
-            except TR064ActionNotFound:
+            except TR064ActionNotFoundError:
                 if self.discovery_done is False:
                     label = service.description or service.name
                     service_invalid_log(f"'{label}' action '{action.name}' not supported by this Fritz!Box — metrics skipped")
                     action.available = False
                 continue
-            except TR064HttpUnauthorized:
+            except TR064HttpUnauthorizedError:
                 # A 401 means missing rights for this action or a changed password; the cycle review tells which.
                 denied_actions += 1
                 self._log_transport_error(
@@ -803,13 +838,12 @@ class FritzBoxHandler(FritzBoxHandlerBase):
                     self.name, self.config.hostname, action.name, service.name,
                 )
                 continue
-            except TR064ClientClosed as e:
-                # The session was replaced or the daemon is stopping; _log_transport_error logs debug then.
+            except (TR064TransportError, TR064ClientClosedError) as e:
+                # Transient: debug only here; a persistent failure is reported by the service health check.
                 transient_failure = True
-                self._log_transport_error(
-                    (self.name, service.name, action.name, type(e).__name__),
-                    "%s session was closed during the request for service '%s'", self.name, service.name,
-                )
+                service.transient_failure = f"{type(e).__name__}: {e}"
+                log.debug("%s request for service '%s' action '%s' failed: %s",
+                          self.name, service.name, action.name, service.transient_failure)
                 continue
             except TR064Error as e:
                 # HTTP 403 stays transient (no relogin): it cannot tell an expired session from a missing right.
@@ -945,7 +979,7 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
                 log.warning("TLS unverified (TR-064; Lua without FRITZBOX_CA_FILE)")
 
         # trust_env=False: the sid travels as a parameter and must never reach a proxy from the environment.
-        candidate = httpx.Client(
+        candidate = httpx2.Client(
             verify=verify,
             trust_env=False,
             timeout=request_timeout(self.config.connect_timeout),
@@ -958,14 +992,27 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
             candidate.close()
 
     @staticmethod
-    def _fetch(session: httpx.Client, method: str, url: str, max_bytes: int, **kwargs) -> httpx.Response:
+    def _fetch(session: httpx2.Client, method: str, url: str, max_bytes: int, **kwargs) -> httpx2.Response:
         """Read a response up to ``max_bytes`` decoded bytes within the overall deadline."""
         deadline = RequestDeadline(session.timeout)
-        with session.stream(method, url, timeout=deadline.timeout_for_next_send(session.timeout), **kwargs) as response:
-            body = read_bounded(response, max_bytes, deadline)
+        with deadline, session.stream(
+            method, url, timeout=deadline.timeout_for_next_send(session.timeout),
+            extensions={"trace": deadline.trace}, **kwargs
+        ) as response:
+            if response.headers.get("content-encoding", "").strip().lower() in ("", "identity"):
+                body = read_bounded(response, max_bytes, deadline)
+            else:
+                # Lua data endpoints can return encoded bodies even when SOAP uses identity.
+                decoded = bytearray()
+                for chunk in response.iter_bytes():
+                    if len(decoded) + len(chunk) > max_bytes:
+                        raise TR064ProtocolError(f"response larger than {max_bytes} bytes")
+                    deadline.check()
+                    decoded.extend(chunk)
+                body = bytes(decoded)
             # The body is already decoded, so the framing headers must not describe it again.
             headers = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in _BODY_FRAMING_HEADERS]
-            return httpx.Response(response.status_code, headers=headers, content=body, request=response.request)
+            return httpx2.Response(response.status_code, headers=headers, content=body, request=response.request)
 
     def _login_document(self, login_url: str, params: dict | None = None):
         response = self._fetch(self.session, "GET", login_url, MAX_LUA_LOGIN_BYTES, params=params)
@@ -1025,7 +1072,7 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
             dom = self._login_document(login_url)
             sid = dom.findtext('./SID')
             challenge = dom.findtext('./Challenge')
-        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+        except (httpx2.ConnectError, httpx2.ConnectTimeout) as exc:
             if use_tls and self.config.ca_file and _has_ssl_cause(exc):
                 log.error(f"Certificate verification against FRITZBOX_CA_FILE failed for {self.name}: {exc}")
                 return
@@ -1048,18 +1095,18 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
                     dom = self._login_document(login_url)
                     sid = dom.findtext('./SID')
                     challenge = dom.findtext('./Challenge')
-                except (httpx.HTTPError, TR064ProtocolError) as exc2:
+                except (httpx2.HTTPError, TR064ProtocolError) as exc2:
                     log.error(f"Unable to parse {self.name} login response after HTTP fallback: {exc2}")
                     return
             else:
                 log.error(f"Unable to parse {self.name} login response: {exc}")
                 return
-        except (httpx.HTTPError, TR064ProtocolError) as exc:
+        except (httpx2.HTTPError, TR064ProtocolError) as exc:
             log.error(f"Unable to parse {self.name} login response: {exc}")
             return
 
         if sid != NULL_SID:
-            log.error(f"Unexpected {self.name} session id: {sanitize_text(sid)}")
+            log.error(f"Unexpected {self.name} session id in login response")
             return
 
         if not challenge:
@@ -1084,20 +1131,27 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
             dom = self._login_document(login_url, login_params)
             sid = dom.findtext('./SID')
             block_time = dom.findtext('./BlockTime')
-        except (httpx.HTTPError, TR064ProtocolError) as exc:
+        except (httpx2.HTTPError, TR064ProtocolError) as exc:
             log.error(f"Unable to parse {self.name} login response: {exc}")
             return
 
         if block_time and block_time != "0":
             self._block_login()
             try:
-                self._block_seconds = float(block_time)
+                seconds = float(block_time)
             except ValueError:
-                self._block_seconds = 0.0
+                seconds = math.nan
+            if math.isfinite(seconds) and seconds >= 0:
+                seconds = min(seconds, MAX_LOGIN_BLOCK_SECONDS)
+                shown = f"'{seconds:g}' seconds"
+            else:
+                seconds = 0.0
+                shown = "an invalid duration"
+            self._block_seconds = seconds
             if not self._block_logged:
                 self._block_logged = True
                 log.error(f"Failed to connect to {self.name} '{self.config.hostname}'. "
-                          f"Logins blocked for '{block_time}' seconds!")
+                          f"Logins blocked for {shown}!")
             return
 
         if sid == NULL_SID:
@@ -1150,12 +1204,10 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
                 "%s response for '%s' rejected: %s", self.name, service_to_request.name, exc,
             )
             return None
-        except (httpx.HTTPError, OSError) as exc:
-            self._log_transport_error(
-                (self.name, service_to_request.name, type(exc).__name__),
-                "Unable to perform request to '%s': %s",
-                data_url, exc,
-            )
+        except (httpx2.HTTPError, OSError) as exc:
+            # Transient: debug only here; a persistent failure is reported by the service health check.
+            service_to_request.transient_failure = f"{type(exc).__name__}: {exc}"
+            log.debug("Unable to perform request to '%s': %s", data_url, exc)
             return None
 
         # invalidate session on auth-related status codes before parsing
@@ -1392,7 +1444,10 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
             if self.shutting_down:
                 log.debug("%s service '%s' returned no data during shutdown", self.name, service.name)
                 return False
-            log.error(f"Unable to request {self.name} service '{service.name}', no data returned")
+            if service.transient_failure is not None:
+                log.debug("Unable to request %s service '%s', no data returned", self.name, service.name)
+            else:
+                log.error(f"Unable to request {self.name} service '{service.name}', no data returned")
             return False
 
         log.debug(f"Request {self.name} service '{service_and_version_name}' returned successfully")

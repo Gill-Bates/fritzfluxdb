@@ -88,13 +88,12 @@ def test_questdb_replaces_dots_in_field_names_but_influxdb_keeps_them():
     assert wlan.name == "wlan1_802.11_standard"
 
 
-def test_single_measurement_matches_to_line_protocol():
+def test_influx_single_measurement_uses_nanosecond_timestamp():
     point = measurement("linkuptime", 3600)
 
     lines, _ = make_handler(1).bundle_measurements([point])
 
-    # InfluxDB is written with precision=ns
-    assert lines == [point.to_line_protocol("fritzbox") + "000000000"]
+    assert lines == [f"fritzbox,box=fritz.box linkuptime=3600i {TS * 1_000_000_000}"]
 
 
 def test_empty_and_none_tags_are_omitted():
@@ -160,53 +159,6 @@ def test_tag_helpers_omit_missing_names():
     assert _device_tags({"@identifier": "08761 0000434", "name": "Plug"}) == {
         "id": "08761 0000434", "name": "Plug"}
     assert host_uid_name_tag({"UID": "x", "name": ""}) == {"uid": "x"}
-
-
-def test_log_records_from_worker_threads_are_queued_on_the_loop_thread():
-    import asyncio
-    import logging
-    import threading
-
-    from app.utils.log import DroppingQueueHandler
-
-    async def scenario():
-        queue = asyncio.Queue()
-        handler = DroppingQueueHandler(queue, asyncio.get_running_loop())
-        record = logging.LogRecord("t", logging.INFO, __file__, 1, "msg", None, None)
-        thread = threading.Thread(target=handler.enqueue, args=(record,))
-        thread.start()
-        await asyncio.to_thread(thread.join)
-        await asyncio.sleep(0)
-        return queue.qsize()
-
-    assert asyncio.run(scenario()) == 1
-
-
-def test_log_record_after_the_event_loop_closed_is_handled_without_error():
-    import asyncio
-    import logging
-
-    from app.utils.log import DroppingQueueHandler
-
-    loop = asyncio.new_event_loop()
-    queue = asyncio.Queue()
-    handler = DroppingQueueHandler(queue, loop)
-    record = logging.LogRecord("t", logging.INFO, __file__, 1, "msg", None, None)
-    loop.close()
-    handler.enqueue(record)  # closed loop: queued directly
-    assert queue.qsize() == 1
-
-    class RacingLoop:
-        """Reports open, then refuses the hand-over like a loop that closes in between."""
-
-        def is_closed(self):
-            return False
-
-        def call_soon_threadsafe(self, *_):
-            raise RuntimeError("Event loop is closed")
-
-    DroppingQueueHandler(queue, RacingLoop()).enqueue(record)  # must not raise
-    assert queue.qsize() == 1
 
 
 def _log_measurements(handler_version, records):
@@ -385,11 +337,11 @@ def test_setup_logging_keeps_http_client_loggers_at_warning():
 
     from app.utils.log import setup_logging
 
-    for name in ("httpx", "httpcore"):
+    for name in ("httpx2", "httpcore2"):
         logging.getLogger(name).setLevel(logging.DEBUG)
     setup_logging("DEBUG")
-    assert logging.getLogger("httpx").level == logging.WARNING
-    assert logging.getLogger("httpcore").level == logging.WARNING
+    assert logging.getLogger("httpx2").level == logging.WARNING
+    assert logging.getLogger("httpcore2").level == logging.WARNING
 
 
 def test_retry_interval_doubles_up_to_the_maximum():
@@ -430,3 +382,68 @@ def test_unwritable_values_are_dropped_with_one_warning_per_metric(caplog, monke
     assert caplog.text.count("'cpu_temp'") == 1
     assert "non-finite float" in caplog.text
     assert "64-bit range" in caplog.text
+
+
+# InfluxDB lines are escaped and formatted by gillbates-influxdb-client; the QuestDB flavor stays local.
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_influx_keeps_tag_backslashes_literal_where_questdb_doubles_them(version):
+    point = measurement("rate", 1, tags={"path": "C:\\dir\\file"})
+    influx_lines, _ = make_handler(version).bundle_measurements([point])
+    questdb_lines, _ = make_handler().bundle_measurements([point])
+    assert influx_lines == [f"fritzbox,box=fritz.box,path=C:\\dir\\file rate=1i {TS}000000000"]
+    assert questdb_lines == [f"fritzbox_metrics,box=fritz.box,path=C:\\\\dir\\\\file rate=1i {TS}"]
+
+
+@pytest.mark.parametrize("tags", [{"d": "a\\,b"}, {"d": "a\\ b"}, {"d": "a\nb"}, {"k\\": "v"}, {"": "v"}])
+def test_influx_unwritable_tags_drop_only_that_measurement(tags):
+    lines, valid = make_handler(2).bundle_measurements([measurement("bad", 1, tags=tags), measurement("ok", 2)])
+    assert lines == [f"fritzbox,box=fritz.box ok=2i {TS}000000000"]
+    assert [m.name for m in valid] == ["ok"]
+
+
+def test_influx_string_fields_escape_quotes_and_backslashes_and_show_line_breaks_as_text():
+    lines, _ = make_handler(2).bundle_measurements([measurement("message", 'a\r"b"\\\nc')])
+    assert lines == [r'fritzbox,box=fritz.box message="a\\r\"b\"\\\\nc" ' + f"{TS}000000000"]
+
+
+def test_influx_unwritable_values_are_dropped_and_reported_once_per_metric(caplog, monkeypatch):
+    import logging
+
+    from app.utils import measurement as measurement_module
+    monkeypatch.setattr(measurement_module, "_unwritable_warned", set())
+    handler = make_handler(2)
+    with caplog.at_level(logging.WARNING, logger="fritzFlux"):
+        for _ in range(3):
+            lines, valid = handler.bundle_measurements([
+                measurement("cpu_temp", float("nan")), measurement("big", 2 ** 70), measurement("ok", 1),
+            ])
+    assert lines == [f"fritzbox,box=fritz.box ok=1i {TS}000000000"]
+    assert [m.name for m in valid] == ["ok"]
+    assert caplog.text.count("'cpu_temp'") == 1 and caplog.text.count("'big'") == 1
+
+
+def test_influx_events_get_a_deterministic_sub_second_offset_and_no_uid_tag():
+    first = FritzMeasurement("message", "a", box_tag="b", timestamp=TIMESTAMP, is_event=True,
+                             additional_tags={"uid": "u1", "log_type": "x"})
+    other = FritzMeasurement("message", "a", box_tag="b", timestamp=TIMESTAMP, is_event=True,
+                             additional_tags={"uid": "u2", "log_type": "x"})
+    one, _ = make_handler(2).bundle_measurements([first])
+    again, _ = make_handler(2).bundle_measurements([first])
+    two, _ = make_handler(2).bundle_measurements([other])
+    assert one == again and one != two
+    assert "uid=" not in one[0] and one[0].startswith("fritzbox,box=b,log_type=x message=")
+    assert int(one[0].rsplit(" ", 1)[1]) // 1_000_000_000 == TS
+
+
+@pytest.mark.parametrize("name", ['a\\"b', "\ttab"])
+def test_influx_field_names_the_package_cannot_encode_drop_only_that_measurement(name):
+    lines, valid = make_handler("influxdb").bundle_measurements([measurement(name, 1), measurement("ok", 2)])
+    assert lines == [f"fritzbox,box=fritz.box ok=2i {TS * 1_000_000_000}"]
+    assert [m.name for m in valid] == ["ok"]
+
+
+def test_influx_field_names_equal_after_cleanup_go_to_separate_lines():
+    lines, valid = make_handler("influxdb").bundle_measurements([measurement("v\n", 1), measurement("v ", 2)])
+    assert len(lines) == 2
+    assert len(valid) == 2

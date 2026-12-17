@@ -25,14 +25,6 @@ drain the queue, 10 s for the final database flush) plus a 5 second reserve, so 
 timeout above 30 and the Compose `stop_grace_period` (40 s) above the shutdown timeout. If the initial delay
 exceeds the cap, the cap is used.
 
-Python cannot cancel a running worker thread. FRITZ!Box requests check an elapsed-time budget
-of at most 10 seconds (the lower of four times `connect_timeout` and 10 s) while reading the
-response, so continuously trickling bodies eventually time out. A read already in progress can
-add its remaining read timeout; discovery or login can also involve several sequential requests.
-The watchdog owns the hard process deadline and sends SIGKILL when it expires. The daemon uses
-neither `os._exit` nor a replacement executor; a source run without the watchdog has no hard
-process-exit guarantee for permanently stuck I/O.
-
 ## Parked state after a configuration error
 
 Exit status `78` means the configuration is invalid, so a restart cannot help. This includes

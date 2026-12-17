@@ -10,13 +10,16 @@ import asyncio
 import configparser
 from datetime import UTC, datetime, timedelta
 
-import httpx
+import httpx2
 import pytest
+from gillbates_fritzbox_client.tr064.exceptions import TR064ProtocolError
+from gillbates_fritzbox_client.wan_connection import (
+    parse_default_connection,
+    resolve_status_call,
+)
+from gillbates_fritzbox_client.wan_watch import WanWatcher
 
 from app.fritzbox.handler import FritzBoxHandler
-from app.fritzbox.tr064.exceptions import TR064ProtocolError
-from app.fritzbox.wan_connection import parse_default_connection, resolve_status_call
-from app.fritzbox.wan_watch import WanWatcher
 from tests.fakebox import FakeFritzBox, FakeService, attach_to_handler, default_services
 
 
@@ -67,7 +70,7 @@ def test_failed_initial_metadata_is_retried_by_polling_loop(monkeypatch):
     path = "/upnp/control/wancommoninterfaceconfig1"
 
     def unavailable(request):
-        raise httpx.ReadTimeout("temporary metadata failure", request=request)
+        raise httpx2.ReadTimeout("temporary metadata failure", request=request)
 
     box.responders[path] = unavailable
     attach_to_handler(monkeypatch, box)
@@ -88,7 +91,7 @@ def test_failed_initial_metadata_is_retried_by_polling_loop(monkeypatch):
 @pytest.mark.parametrize("status", [401, 403])
 def test_monitoring_user_without_route_permissions_keeps_collecting(status):
     box = route_box()
-    box.responders["/upnp/control/layer3forwarding1"] = lambda request: httpx.Response(status)
+    box.responders["/upnp/control/layer3forwarding1"] = lambda request: httpx2.Response(status)
     client = box.tr064_client()
     try:
         assert resolve_status_call(client, "DSL") == ("WANPPPConnection:1", "GetInfo")
@@ -122,7 +125,7 @@ def test_route_lookup_transient_failure_is_retried(monkeypatch):
     path = "/upnp/control/layer3forwarding1"
 
     def unavailable(request):
-        raise httpx.ReadTimeout("temporary routing failure", request=request)
+        raise httpx2.ReadTimeout("temporary routing failure", request=request)
 
     box.responders[path] = unavailable
     attach_to_handler(monkeypatch, box)

@@ -1,8 +1,9 @@
 #
 # .github/workflows/docker-build.yml
-# Purpose: tag release - validate, gate on ci.yml, build and scan both architectures,
-#   publish the multi-arch index as a candidate, attest and promote it, then
-#   publish the GitHub Release.
+# Purpose: tag release - validate, snapshot the registry, build and scan both
+#   architectures after the ci.yml gate, write the multi-arch index to the
+#   version tag (replacing a previous build) and latest, attest it, delete fragment
+#   tags and older releases, replace the GitHub Release, then prune replaced objects.
 # Related: ci.yml (release gate), docs-build.yml (rebuilds after a release),
 #   security.yml (rescans the published image).
 #
@@ -59,7 +60,7 @@ permissions:
 jobs:
   meta:
     name: Validate build metadata
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       build_date: ${{ steps.meta.outputs.build_date }}
@@ -71,7 +72,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # Full commit history (no blobs) for the main-ancestry check below.
@@ -85,8 +86,8 @@ jobs:
       # Every publish/release decision is made here, once; later jobs only read
       # these outputs. The logic lives in tools/release_meta.py.
       #   publish            - push the per-architecture image tags
-      #   release            - publish + full platform matrix: promote the shared
-      #                        ${VERSION}/latest tags and the GitHub Release.
+      #   release            - publish + full platform matrix: push fragments, write
+      #                        the ${VERSION}/latest tags and the GitHub Release.
       #                        A single-arch run must not replace a multi-arch
       #                        index with a single-arch one.
       #   enforce_trivy_gate - always on when publishing
@@ -117,14 +118,60 @@ jobs:
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  # Recorded before anything is pushed: re-pointing a tag leaves its previous image or
+  # index untagged on Docker Hub, and prune-replaced deletes those at the end.
+  registry-snapshot:
+    name: Record registry state
+    needs: meta
+    if: needs.meta.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Holds the registry credentials of the authenticated listing.
+    environment: release
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout registry tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      # A failed snapshot only means nothing is pruned later; it never blocks a release.
+      - name: Record digests reachable from tags
+        continue-on-error: true
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: python3 tools/prune_replaced.py snapshot "$RUNNER_TEMP/registry-before.json"
+
+      - name: Upload registry snapshot
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-before
+          path: ${{ runner.temp }}/registry-before.json
+          retention-days: 1
+          if-no-files-found: ignore
 
   build:
     name: Build ${{ matrix.arch }} image
-    # No image is built from code that failed lint or tests.
-    needs: [meta, lint-test]
+    # Starts only after lint-test passed, so nothing is built or pushed from failing code.
+    # The snapshot is skipped on dry runs, so its result is not required here.
+    needs: [meta, registry-snapshot, lint-test]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.lint-test.result == 'success' }}
     env:
       VERSION: ${{ needs.meta.outputs.version }}
-      PUBLISH: ${{ needs.meta.outputs.publish }}
+      RELEASE: ${{ needs.meta.outputs.release }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.meta.outputs.matrix) }}
@@ -138,7 +185,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -148,7 +195,15 @@ jobs:
         run: python3 .github/scripts/ci_job_setup.py
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # The wheels the gate's check legs tested, built once in this run for this architecture
+      # (ci.yml job `wheels`, same commit). The image build never builds or fetches them itself.
+      - name: Download the tested wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheels
 
       # build-push-action provides the runtime token the type=gha cache needs;
       # a plain `docker buildx build` in a run step silently gets no cache.
@@ -174,6 +229,9 @@ jobs:
           push: false
           cache-from: type=gha,scope=fritzfluxdb-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=fritzfluxdb-${{ matrix.arch }}
+          # Replaces the empty `wheels` stage of the Dockerfile; the build holds no token.
+          build-contexts: |
+            wheels=${{ runner.temp }}/wheels
           build-args: |
             APP_VERSION=${{ env.VERSION }}
             VCS_REF=${{ github.sha }}
@@ -244,10 +302,20 @@ jobs:
           '
           echo "✓ All smoke tests passed for ${IMAGE}"
 
+      # The image must hold the private gillbates-* packages as stripped compiled modules only.
+      - name: Verify private packages ship compiled code only
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          docker run --rm -i --entrypoint python "${IMAGE_NAME}:${VERSION}-${ARCH}" \
+            - --require-stripped tree /usr/local/lib/python3.14/site-packages < docker/check_private_packages.py
+
       - name: Trivy vulnerability scan
         id: trivy_scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          version: 'latest'
           cache: 'true'
           image-ref: '${{ env.IMAGE_NAME }}:${{ env.VERSION }}-${{ matrix.arch }}'
           format: 'json'
@@ -282,7 +350,7 @@ jobs:
 
       - name: Upload Trivy findings
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy-findings-${{ matrix.arch }}
           path: |
@@ -291,9 +359,26 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+      # Declared before the push, so cleanup-arch-tags deletes exactly the tags that
+      # may exist, whatever happens to this job after the push.
+      - name: Declare fragment tag intent
+        if: env.RELEASE == 'true'
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: mkdir -p intents && printf '%s' "$ARCH" > "intents/${ARCH}"
+
+      - name: Upload fragment tag intent
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fragment-intent-${{ matrix.arch }}
+          path: intents/${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
       # Credentials enter the job only after the image passed smoke test and scan.
       - name: Check registry secrets
-        if: env.PUBLISH == 'true'
+        if: env.RELEASE == 'true'
         env:
           REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -304,15 +389,15 @@ jobs:
       # Credential window: login directly before the push, logout directly after
       # the digest is recorded, and only shell steps of this repository in between.
       - name: Log in to registry
-        if: env.PUBLISH == 'true'
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        if: env.RELEASE == 'true'
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Push image
-        if: env.PUBLISH == 'true'
+        if: env.RELEASE == 'true'
         env:
           ARCH: ${{ matrix.arch }}
         run: docker push "${IMAGE_NAME}:${VERSION}-${ARCH}"
@@ -322,51 +407,52 @@ jobs:
       # that passed the checks above, so the manifest job builds the index
       # from digests, never from tags.
       - name: Record image digest
-        if: env.PUBLISH == 'true'
+        if: env.RELEASE == 'true'
         env:
           ARCH: ${{ matrix.arch }}
         run: python3 tools/release_publish.py digest --ref "${IMAGE_NAME}:${VERSION}-${ARCH}" --out "digests/${ARCH}"
 
       - name: Log out of registry
-        if: always() && env.PUBLISH == 'true'
+        if: always() && env.RELEASE == 'true'
         run: docker logout "$REGISTRY"
 
       - name: Upload image digest
-        if: env.PUBLISH == 'true'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-digest-${{ matrix.arch }}
           path: digests/${{ matrix.arch }}
-          # A rerun of the manifest or promote job needs the digests for up to 30 days.
+          # A rerun of the manifest or release job needs the digests for up to 30 days.
           retention-days: 30
           if-no-files-found: error
 
   create-manifest:
-    name: Create multi-arch candidate
-    needs: [meta, build]
-    # needs.build.result is only 'success' if every matrix leg succeeded, and
-    # release is only true for the full platform matrix - a failed leg or a
-    # single-arch dispatch never publishes an index.
-    if: needs.build.result == 'success' && needs.meta.outputs.release == 'true'
-    runs-on: ubuntu-24.04
+    name: Publish multi-arch index
+    needs: [meta, build, lint-test]
+    # needs.build.result is only 'success' if every matrix leg succeeded, and release is
+    # only true for the full platform matrix. The first public write also waits for the gate.
+    if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
+      needs.lint-test.result == 'success' &&
+      needs.meta.outputs.release == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Holds the registry credentials of the candidate push.
+    # Holds the registry credentials of the version and latest tag writes.
     environment: release
     permissions:
       contents: read
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       MATRIX: ${{ needs.meta.outputs.matrix }}
-      # Unique per run attempt; nothing consumer-facing follows a candidate tag.
-      CANDIDATE: candidate-${{ needs.meta.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
     outputs:
-      candidate: ${{ steps.candidate.outputs.candidate }}
-      index_digest: ${{ steps.candidate.outputs.index_digest }}
+      index_digest: ${{ steps.publish.outputs.index_digest }}
+      latest_published: ${{ steps.latest.outputs.latest_published }}
 
     steps:
       # Only the shared job helper and the release tools are needed in this job.
       - name: Checkout job helper
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -386,7 +472,7 @@ jobs:
           : "${REGISTRY_PASSWORD:?Missing DOCKERHUB_TOKEN secret}"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Download image digests
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
@@ -402,20 +488,27 @@ jobs:
       - name: Assemble and verify index
         run: python3 tools/release_publish.py assemble --image "$IMAGE_NAME" --digests-dir digests --work-dir "$RUNNER_TEMP/index"
 
-      # Credential window: login directly before the push, logout directly after it.
+      # Credential window: login directly before the writes, logout directly after them.
       - name: Log in to registry
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Publishes the index under the candidate tag only, reads it back from the
-      # registry and compares it with the verified index and the build matrix.
-      # No version tag and no latest are touched here; the promote job does that.
-      - name: Publish and verify candidate
-        id: candidate
-        run: python3 tools/release_publish.py candidate --image "$IMAGE_NAME" --candidate "$CANDIDATE" --work-dir "$RUNNER_TEMP/index"
+      # Writes the index to the version tag, replacing a previous build of the same
+      # version, and compares the registry's copy with the verified index and the matrix.
+      - name: Publish and verify version tag
+        id: publish
+        run: python3 tools/release_publish.py publish --image "$IMAGE_NAME" --work-dir "$RUNNER_TEMP/index"
+
+      # latest is decided on a fresh tag listing: only the newest stable release moves it,
+      # so a re-run of an older tag never moves it backwards.
+      - name: Move latest
+        id: latest
+        env:
+          INDEX_DIGEST: ${{ steps.publish.outputs.index_digest }}
+        run: python3 tools/release_publish.py latest --image "$IMAGE_NAME" --version "$VERSION" --digest "$INDEX_DIGEST"
 
       - name: Log out of registry
         if: always()
@@ -424,7 +517,7 @@ jobs:
   attest:
     name: Attest image index
     needs: [meta, create-manifest]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # Holds the registry credentials the attestation push needs.
     environment: release
@@ -439,7 +532,7 @@ jobs:
 
     steps:
       - name: Checkout job helper
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
@@ -459,7 +552,7 @@ jobs:
       # push-to-registry needs the credential for the attest action, so this job
       # holds nothing else: login, attest, logout.
       - name: Log in to registry
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -479,86 +572,25 @@ jobs:
         if: always()
         run: docker logout "$REGISTRY"
 
-  promote:
-    name: Promote release tags
-    needs: [meta, create-manifest, attest]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Holds the registry credentials of the tag moves.
-    environment: release
-    permissions:
-      contents: read
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
-      MATRIX: ${{ needs.meta.outputs.matrix }}
-      CANDIDATE: ${{ needs.create-manifest.outputs.candidate }}
-      INDEX_DIGEST: ${{ needs.create-manifest.outputs.index_digest }}
-    outputs:
-      latest_moved: ${{ steps.promote.outputs.latest_moved }}
-
-    steps:
-      - name: Checkout job helper
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            .github/scripts
-            tools
-      # The helper lives in the repository, so the checkout has to come first. It prints
-      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
-      - name: Agent banner and job temp directory
-        run: python3 .github/scripts/ci_job_setup.py
-
-      - name: Check registry secrets
-        env:
-          REGISTRY_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          REGISTRY_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          : "${REGISTRY_USERNAME:?Missing DOCKERHUB_USERNAME secret}"
-          : "${REGISTRY_PASSWORD:?Missing DOCKERHUB_TOKEN secret}"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-
-      - name: Log in to registry
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      # Re-reads the registry in this job: the candidate must still carry the verified
-      # digest and platforms, the version tag is immutable (an existing one must already
-      # carry the same digest), and latest moves only for a stable release that is the
-      # newest stable one in the full tag listing. The meta job decides none of this.
-      - name: Promote candidate
-        id: promote
-        run: python3 tools/release_publish.py promote --image "$IMAGE_NAME" --version "$VERSION" --candidate "$CANDIDATE" --digest "$INDEX_DIGEST"
-
-      - name: Log out of registry
-        if: always()
-        run: docker logout "$REGISTRY"
-
-  cleanup:
-    name: Remove build tags
-    needs: [meta, create-manifest, promote]
-    # Only after a successful promotion: a failed one keeps the candidate for a rerun.
-    # The promotion works from digests, so it does not need the fragment tags.
-    if: ${{ !cancelled() && needs.promote.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  # Deliberately always(): the fragment tags are pushed by the build legs, and a failed
+  # leg, gate or index write would otherwise leave them on Docker Hub. It deletes exactly
+  # the tags the build legs declared before pushing; a declared but unpushed tag is a 404.
+  cleanup-arch-tags:
+    name: Remove architecture fragment tags
+    needs: [meta, build, create-manifest]
+    if: ${{ always() && needs.meta.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Holds the delete-capable registry credentials.
     environment: release
     permissions:
       contents: read
     env:
       VERSION: ${{ needs.meta.outputs.version }}
-      ARCHES: ${{ join(fromJson(needs.meta.outputs.matrix).include.*.arch, ',') }}
-      CANDIDATE: ${{ needs.create-manifest.outputs.candidate }}
 
     steps:
       - name: Checkout job helper
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -569,34 +601,96 @@ jobs:
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
 
-      # Deletes per-architecture fragment tags and the candidate tag only; the tool refuses
-      # every other tag. A failure is a warning, never a failed release.
-      - name: Delete fragment and candidate tags
+      - name: Download fragment tag intents
+        id: intents
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: fragment-intent-*
+          path: intents/
+          merge-multiple: true
+
+      # continue-on-error keeps the job reachable; this step stops a failed download
+      # from passing as an empty intent list.
+      - name: Fail when the intent download failed
+        if: steps.intents.outcome == 'failure'
+        run: |
+          echo "::error::Fragment tag intents could not be downloaded; fragment tags may remain on Docker Hub."
+          exit 1
+
+      # Only fragment tags are accepted by the tool; any answer but success or 404 fails.
+      - name: Delete architecture tags
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: python3 tools/release_newest.py delete --version "$VERSION" --arches "$ARCHES" --tag "$CANDIDATE" --warn
+        run: python3 tools/release_newest.py delete --version "$VERSION" --intents-dir intents
+
+  # The destructive one: deletes the releases older than this one. It runs only when
+  # latest was really moved, and the tool re-reads the tags itself.
+  cleanup-dockerhub-tags:
+    name: Delete older releases from Docker Hub
+    needs: [meta, create-manifest, attest, cleanup-arch-tags]
+    if: >-
+      !cancelled() &&
+      needs.create-manifest.result == 'success' &&
+      needs.attest.result == 'success' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      needs.create-manifest.outputs.latest_published == 'true'
+    runs-on: ubuntu-latest
+    # Deletion is verified with polling loops, so cap the total runtime.
+    timeout-minutes: 30
+    # Holds the delete-capable registry credentials.
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+
+    steps:
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Delete older releases
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: python3 tools/release_newest.py prune --version "$VERSION" --repo "$IMAGE_NAME"
 
   create-release:
     name: Create GitHub Release
-    needs: [meta, promote, cleanup]
-    # No release is announced for a version that was not promoted.
-    if: ${{ !cancelled() && needs.promote.result == 'success' && needs.cleanup.result != 'cancelled' }}
-    runs-on: ubuntu-24.04
+    needs: [meta, create-manifest, attest, cleanup-arch-tags, cleanup-dockerhub-tags]
+    # The pruning job is skipped when latest did not move; a skipped result must not
+    # block the release, a failed fragment or prune cleanup does.
+    if: >-
+      !cancelled() &&
+      needs.create-manifest.result == 'success' &&
+      needs.attest.result == 'success' &&
+      needs.cleanup-arch-tags.result == 'success' &&
+      needs.cleanup-dockerhub-tags.result != 'failure'
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     # Creates the release, so it references the protected environment.
     environment: release
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       ARCHES: ${{ join(fromJson(needs.meta.outputs.matrix).include.*.arch, ' ') }}
-      LATEST_MOVED: ${{ needs.promote.outputs.latest_moved }}
+      LATEST_MOVED: ${{ needs.create-manifest.outputs.latest_published }}
     permissions:
       contents: write
       actions: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -612,11 +706,61 @@ jobs:
           path: trivy-reports/
           merge-multiple: false
 
-      # Draft, attach, check the asset list, publish; a rerun on a published release
-      # only verifies its assets (.github/scripts/create-release.js).
-      - name: Create or update GitHub Release
+      # Deletes every release of the tag, then drafts, attaches, checks and publishes
+      # a new one (.github/scripts/create-release.js).
+      - name: Replace GitHub Release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const createRelease = require('./.github/scripts/create-release.js');
             await createRelease({ github, context });
+
+  # Last job: deletes every snapshot digest no tag reaches any more (the replaced version
+  # index and its children, a replaced latest, deleted fragments). It also runs after a
+  # failed gate, once the pushed fragments were removed again.
+  prune-replaced:
+    name: Delete replaced registry objects
+    needs: [meta, lint-test, build, create-manifest, attest, cleanup-arch-tags, cleanup-dockerhub-tags, create-release]
+    if: >-
+      !cancelled() &&
+      needs.meta.outputs.release == 'true' &&
+      needs.create-manifest.result == 'success' && needs.create-release.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Holds the delete-capable registry credentials.
+    environment: release
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout job helper
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts
+            tools
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+
+      - name: Download registry snapshot
+        id: snapshot
+        continue-on-error: true
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: registry-before
+          path: snapshot/
+
+      - name: Report a missing snapshot
+        if: steps.snapshot.outcome != 'success'
+        run: echo "::notice::No registry snapshot was recorded; replaced objects are not pruned."
+
+      # A digest that any tag still reaches is never deleted; a 404 counts as gone.
+      - name: Delete replaced objects
+        if: steps.snapshot.outcome == 'success'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: python3 tools/prune_replaced.py prune snapshot/registry-before.json

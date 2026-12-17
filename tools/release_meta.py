@@ -27,8 +27,8 @@ __author__ = "Gill-Bates"
 SCRIPT = Path(__file__).resolve()
 HELP_URL = f"{REPO_URL}/blob/main/tools/{SCRIPT.name}"
 ALL_PLATFORMS = (
-    {"arch": "amd64", "runner": "ubuntu-24.04", "platform": "linux/amd64"},
-    {"arch": "arm64", "runner": "ubuntu-24.04-arm", "platform": "linux/arm64"},
+    {"arch": "amd64", "runner": "ubuntu-latest", "platform": "linux/amd64"},
+    {"arch": "arm64", "runner": "ubuntu-26.04-arm", "platform": "linux/arm64"},
 )
 GIT_TIMEOUT_SECONDS = 120
 
@@ -139,6 +139,11 @@ def metadata(env: dict[str, str], pyproject: Path) -> dict[str, str]:
     check_tag(version, env.get("GITHUB_REF_TYPE", ""), env.get("GITHUB_REF_NAME", ""))
     sha = env.get("GITHUB_SHA", "")
     if env.get("RELEASE") == "true":
+        # A release overwrites the version tag, so only the tagged commit may publish it.
+        if env.get("GITHUB_REF_TYPE") != "tag":
+            raise MetaError(
+                f"a release must run from tag v{version}; dispatch the run on that tag"
+            )
         check_release_tag(version, git("rev-parse", "HEAD").strip())
     if env.get("PUBLISH") == "true":
         check_main_ancestry(env.get("GITHUB_REF_NAME", ""), sha)

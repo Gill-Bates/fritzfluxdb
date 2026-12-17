@@ -8,7 +8,7 @@
 
 FritzBoxHandler -> native client -> device and SCPD discovery -> digest login ->
 SOAP ``DeviceInfo.GetInfo`` -> service queries -> ``FritzMeasurement`` values.
-No real FRITZ!Box: ``FakeFritzBox`` answers through ``httpx.MockTransport``.
+No real FRITZ!Box: ``FakeFritzBox`` answers through ``httpx2.MockTransport``.
 """
 
 import configparser

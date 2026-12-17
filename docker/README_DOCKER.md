@@ -20,9 +20,6 @@ Lightweight daemon that collects metrics from your FRITZ!Box and pushes them int
 
 ![Grafana system dashboard showing FritzBox connection, CPU, RAM and traffic panels](https://raw.githubusercontent.com/Gill-Bates/fritzfluxdb/main/.github/img/dashboard_1.png)
 
-This fork runs on Python 3.13, uses `httpx` for database writes, and backs off exponentially
-on HTTP errors. See the [comparison with the original](https://gill-bates.github.io/fritzfluxdb/development/fork-comparison/).
-
 ## Quick Start
 
 The recommended setup uses QuestDB. Create a `.env` file:
@@ -105,12 +102,14 @@ must be reachable from the container. See
 - [Environment variables](https://gill-bates.github.io/fritzfluxdb/configuration/environment/)
 - [Storage backends](https://gill-bates.github.io/fritzfluxdb/storage/overview/)
 - [Grafana dashboards](https://gill-bates.github.io/fritzfluxdb/monitoring/grafana/)
-- [Local development](https://gill-bates.github.io/fritzfluxdb/development/setup/)
+- [Local development](https://github.com/Gill-Bates/fritzfluxdb/blob/main/CONTRIBUTING.md)
 - [Changelog](https://github.com/Gill-Bates/fritzfluxdb/blob/main/CHANGELOG.md)
 
 ## License
 
-[MIT](https://github.com/Gill-Bates/fritzfluxdb/blob/main/LICENSE) — © 2026 Gill-Bates
+fritzfluxdb is released under the [Mozilla Public License 2.0](https://github.com/Gill-Bates/fritzfluxdb/blob/main/LICENSE). The Docker image also contains
+proprietary `gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the
+image is allowed, any commercial use needs prior written permission from the copyright holder.
 
 ---
 

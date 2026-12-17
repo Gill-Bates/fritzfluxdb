@@ -10,20 +10,20 @@ import ssl
 from datetime import UTC, datetime
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
+from gillbates_fritzbox_client.tr064.exceptions import (
+    TR064ActionNotFoundError,
+    TR064HttpError,
+    TR064HttpForbiddenError,
+    TR064HttpUnauthorizedError,
+    TR064NotAuthorizedError,
+    TR064ProtocolError,
+    TR064SoapFaultError,
+)
 
 from app.fritzbox.config import FritzBoxConfig
 from app.fritzbox.handler import FritzBoxHandler, FritzBoxLuaHandler, _is_auth_failure
-from app.fritzbox.tr064.exceptions import (
-    TR064ActionNotFound,
-    TR064HttpError,
-    TR064HttpForbidden,
-    TR064HttpUnauthorized,
-    TR064NotAuthorized,
-    TR064ProtocolError,
-    TR064SoapFault,
-)
 from tests.fakebox import (
     FakeFritzBox,
     FakeService,
@@ -99,18 +99,18 @@ def test_tr064_detects_available_protocol(monkeypatch, https_available):
 
 
 class _LuaClient:
-    """httpx.Client stand-in that records URLs and serves a legacy-challenge login."""
+    """httpx2.Client stand-in that records URLs and serves a legacy-challenge login."""
 
     def __init__(self, urls, https_error=None):
         self.urls = urls
         self.https_error = https_error
-        self.timeout = httpx.Timeout(10)
+        self.timeout = httpx2.Timeout(10)
 
     def close(self):
         pass
 
     @contextlib.contextmanager
-    def stream(self, method, url, *, params=None, timeout=None):
+    def stream(self, method, url, *, params=None, timeout=None, extensions=None):
         self.urls.append(url)
         if url.startswith("https:") and self.https_error is not None:
             raise self.https_error
@@ -118,7 +118,7 @@ class _LuaClient:
             body = b"<SessionInfo><SID>0000000000000000</SID><Challenge>test</Challenge></SessionInfo>"
         else:
             body = b"<SessionInfo><SID>1234567890abcdef</SID></SessionInfo>"
-        yield httpx.Response(200, content=body, request=httpx.Request(method, url))
+        yield httpx2.Response(200, content=body, request=httpx2.Request(method, url))
 
 
 @pytest.mark.parametrize("https_available", [True, False])
@@ -126,9 +126,9 @@ def test_lua_detects_protocol_without_certificate_verification(monkeypatch, http
     config = make_config()
     urls = []
     client_options = []
-    error = None if https_available else httpx.ConnectError("HTTPS unavailable")
+    error = None if https_available else httpx2.ConnectError("HTTPS unavailable")
     monkeypatch.setattr(
-        "app.fritzbox.handler.httpx.Client",
+        "app.fritzbox.handler.httpx2.Client",
         lambda **kwargs: client_options.append(kwargs) or _LuaClient(urls, error),
     )
     monkeypatch.setattr(FritzBoxLuaHandler, "_legacy_login_response", lambda *_: "response")
@@ -169,8 +169,8 @@ def test_tr064_port_selection(monkeypatch, port, https_available, expected):
 def test_lua_brackets_ipv6_hosts_in_urls(monkeypatch, https_available):
     config = make_config(hostname="2001:db8::1")
     urls = []
-    error = None if https_available else httpx.ConnectError("HTTPS unavailable")
-    monkeypatch.setattr("app.fritzbox.handler.httpx.Client", lambda **_: _LuaClient(urls, error))
+    error = None if https_available else httpx2.ConnectError("HTTPS unavailable")
+    monkeypatch.setattr("app.fritzbox.handler.httpx2.Client", lambda **_: _LuaClient(urls, error))
 
     handler = FritzBoxLuaHandler(config)
     handler.connect()
@@ -192,7 +192,7 @@ def test_lua_trusts_only_the_configured_ca_file(monkeypatch, tmp_path):
     )
     config = make_config(ca_file=str(ca_file))
     monkeypatch.setattr(
-        "app.fritzbox.handler.httpx.Client",
+        "app.fritzbox.handler.httpx2.Client",
         lambda **kwargs: client_options.append(kwargs) or _LuaClient([]),
     )
 
@@ -206,11 +206,11 @@ def test_lua_failed_certificate_verification_does_not_fall_back_to_http(monkeypa
     ca_file = tmp_path / "ca.pem"
     ca_file.write_text("placeholder")
     urls = []
-    error = httpx.ConnectError("certificate verify failed")
+    error = httpx2.ConnectError("certificate verify failed")
     error.__cause__ = ssl.SSLCertVerificationError("self-signed certificate")
     monkeypatch.setattr("app.fritzbox.handler.ssl.create_default_context", lambda **_: object())
     config = make_config(ca_file=str(ca_file))
-    monkeypatch.setattr("app.fritzbox.handler.httpx.Client", lambda **_: _LuaClient(urls, error))
+    monkeypatch.setattr("app.fritzbox.handler.httpx2.Client", lambda **_: _LuaClient(urls, error))
 
     handler = FritzBoxLuaHandler(config)
     handler.connect()
@@ -222,7 +222,7 @@ def test_lua_failed_certificate_verification_does_not_fall_back_to_http(monkeypa
 def test_lua_warns_once_that_the_certificate_is_not_verified(monkeypatch):
     log = Mock()
     monkeypatch.setattr("app.fritzbox.handler.log", log)
-    monkeypatch.setattr("app.fritzbox.handler.httpx.Client", lambda **_: _LuaClient([]))
+    monkeypatch.setattr("app.fritzbox.handler.httpx2.Client", lambda **_: _LuaClient([]))
 
     handler = FritzBoxLuaHandler(make_config())
     handler._build_session()
@@ -270,12 +270,12 @@ def test_timezone_check_uses_the_offset_in_effect_at_the_measured_instant(monkey
 @pytest.mark.parametrize(
     ("exc", "expected"),
     [
-        (TR064HttpUnauthorized(), True),
-        (TR064HttpForbidden(), False),
+        (TR064HttpUnauthorizedError(), True),
+        (TR064HttpForbiddenError(), False),
         (TR064HttpError(500, "connection to 192.168.178.1:401 failed"), False),
-        (TR064SoapFault(401, "Invalid Action"), False),
-        (TR064NotAuthorized(606, "Action not authorized"), False),
-        (TR064ActionNotFound("DeviceInfo", "GetInfo"), False),
+        (TR064SoapFaultError(401, "Invalid Action"), False),
+        (TR064NotAuthorizedError(606, "Action not authorized"), False),
+        (TR064ActionNotFoundError("DeviceInfo", "GetInfo"), False),
         (TR064ProtocolError("status 401 in the text"), False),
     ],
 )

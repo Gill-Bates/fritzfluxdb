@@ -6,45 +6,13 @@
 
 import asyncio
 import logging
-import sys
-from logging.handlers import QueueHandler
 
-from app.utils.common import do_error_exit
+from gillbates_logging import DroppingQueueHandler
+
+from app.utils.common import LINE_LOG, LOG_SOURCE, do_error_exit
 
 # Log levels accepted by setup_logging() and the --log-level option.
 valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
-
-
-class DroppingQueueHandler(QueueHandler):
-    """Queue handler that never blocks and hands records to the loop thread-safely."""
-
-    def __init__(self, queue, loop=None):
-        super().__init__(queue)
-        self.loop = loop
-
-    def _put(self, record):
-        try:
-            self.queue.put_nowait(record)
-        except asyncio.QueueFull:
-            pass
-
-    def enqueue(self, record):
-        # asyncio.Queue is not thread-safe: records from worker threads go through the loop.
-        loop = self.loop
-        if loop is None or loop.is_closed():
-            self._put(record)
-            return
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        if running is loop:
-            self._put(record)
-            return
-        try:
-            loop.call_soon_threadsafe(self._put, record)
-        except RuntimeError:
-            pass  # loop closed while shutting down
 
 
 def get_logger():
@@ -56,7 +24,7 @@ def get_logger():
     logging.Logger
     """
 
-    return logging.getLogger("fritzFlux")
+    return logging.getLogger(LOG_SOURCE)
 
 
 def setup_logging(log_level=None, log_queue=None):
@@ -85,23 +53,13 @@ def setup_logging(log_level=None, log_queue=None):
 
     numeric_log_level = getattr(logging, log_level.upper(), None)
 
-    # Always prefix a timestamp: `docker logs` does not add one on its own.
-    log_format = logging.Formatter(
-        '%(asctime)s - %(levelname)s: %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S',
-    )
+    # Console output is a root handler installed once by the package; the project logger propagates to it.
+    LINE_LOG.setup(log_level)
 
     logger = get_logger()
     logger.handlers.clear()
     logger.setLevel(numeric_log_level)
-    logger.propagate = False
-    # httpx logs full request URLs at INFO, and the Lua session id travels in the query string.
-    for noisy in ("httpx", "httpcore"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
-
-    log_stream = logging.StreamHandler(sys.stdout)
-    log_stream.setFormatter(log_format)
-    logger.addHandler(log_stream)
+    logger.propagate = True
 
     if log_queue is not None:
         try:

@@ -19,9 +19,7 @@ The repository ships importable dashboards under `utils/grafana/`:
 5. Select a time range after the first successful collection cycle.
 
 The InfluxDB dashboards use the datasource type `influxdb`; the QuestDB dashboards use the official
-QuestDB datasource. The JSON files are source artifacts: edit them in `utils/grafana/`, not in an
-exported copy stored by Grafana. The QuestDB dashboards are generated from the `influx2_dashboards/`
-sources; after changing those, run `python3 tools/build_questdb_dashboards.py` from the repository root.
+QuestDB datasource.
 
 The QuestDB dashboards read the tables `fritzbox_<serial>_metrics` and
 `fritzbox_<serial>_events` (see [QuestDB](../storage/questdb.md#table-names)).

@@ -21,6 +21,8 @@ env/
 
 # Generated / local-only project files
 BUILD_INFO
+# Locally built gillbates wheels (setup.conf)
+/wheels/
 .docker-build.lock
 site/
 full_codebase*

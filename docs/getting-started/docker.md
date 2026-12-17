@@ -14,10 +14,17 @@ QuestDB itself.
 Create `.env` in the repository root from the basic template and exactly one backend template.
 The bundled Compose files read this root `.env`. Fill in your own values and do not commit it.
 
-```bash
-test -e .env || cat .env.example .env.influxdb.example > .env  # InfluxDB v1 or v2
-# For QuestDB, use .env.questdb.example instead of .env.influxdb.example when creating .env.
-```
+=== "QuestDB"
+
+    ```bash
+    test -e .env || cat .env.example .env.questdb.example > .env
+    ```
+
+=== "InfluxDB v1 or v2"
+
+    ```bash
+    test -e .env || cat .env.example .env.influxdb.example > .env
+    ```
 
 The basic template contains daemon and FRITZ!Box settings. The selected backend template sets
 `DB_TYPE` and contains only that backend's settings. For example, the combined file may contain:
@@ -44,19 +51,31 @@ on the same Compose network and persists its data in a named volume.
 
 Then start the application and, for QuestDB, its bundled database:
 
-```bash
-docker compose -f docker/docker-compose.questdb.yml up -d
-docker compose -f docker/docker-compose.influx1.yml up -d
-docker compose -f docker/docker-compose.influx2.yml up -d
-```
+=== "QuestDB"
+
+    ```bash
+    docker compose -f docker/docker-compose.questdb.yml up -d
+    ```
+
+=== "InfluxDB v1"
+
+    ```bash
+    docker compose -f docker/docker-compose.influx1.yml up -d
+    ```
+
+=== "InfluxDB v2"
+
+    ```bash
+    docker compose -f docker/docker-compose.influx2.yml up -d
+    ```
 
 All user settings come from the root `.env` through `env_file`. The Compose files set only
 `DB_TYPE` and, for QuestDB, the bundled service's hostname, port, and plaintext switch; those
 values override the same keys in `.env`.
 
 The QuestDB example uses the service name `questdb` as the database hostname and persists its data
-in a named volume. All examples apply `no-new-privileges`, drop all capabilities, and use a read-only root filesystem with a `/tmp` tmpfs for the fritzfluxdb service. The
-application container has a 30-second stop grace period so its measurement buffer can drain.
+in a named volume. The application container runs with a read-only root filesystem and without extra privileges. It has a
+40-second stop grace period so its measurement buffer can drain.
 The bundled QuestDB image is pulled as `latest`; fritzFluxDB requires QuestDB 10 or newer and exits with status 78 on startup if the server is older.
 
 The bundled QuestDB publishes no host ports because its HTTP/SQL interface is unauthenticated by

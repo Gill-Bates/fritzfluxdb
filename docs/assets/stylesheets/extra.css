@@ -1,0 +1,4 @@
+/* Bolder page titles than the theme default. */
+.md-typeset h1 {
+  font-weight: 700;
+}

@@ -5,23 +5,28 @@
 #
 
 from contextlib import suppress
-from datetime import UTC, datetime, timedelta
-from math import isfinite
+from datetime import UTC, datetime
 from types import MappingProxyType
-from typing import ClassVar
+
+from gillbates_influxdb_client import (
+    WritePrecision,
+    escape_questdb_field_key,
+    format_questdb_field,
+    format_questdb_series,
+    to_epoch,
+)
 
 from app.utils.common import parse_bool
 from app.utils.log import get_logger
 
 log = get_logger()
 
-_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 # Metric names already reported as unwritable; keeps a persistent NaN from logging every poll.
 _unwritable_warned: set[tuple[str, str]] = set()
 _UNWRITABLE_WARNED_MAX = 1000
 
 
-def _warn_unwritable(name: str, reason: str) -> None:
+def warn_unwritable(name: str, reason: str) -> None:
     key = (name, reason)
     if key in _unwritable_warned or len(_unwritable_warned) >= _UNWRITABLE_WARNED_MAX:
         return
@@ -31,18 +36,10 @@ def _warn_unwritable(name: str, reason: str) -> None:
 METRIC_TYPES = MappingProxyType({"str": str, "int": int, "float": float, "bool": bool})
 
 
-class WritePrecision:
-    MS = "ms"
-    S = "s"
-    US = "us"
-
-    VALID: ClassVar[set] = {MS, S, US}
-
-
 class FritzMeasurement:
     """
-        This class holds measurements which should be sanitized to this specification
-        https://docs.influxdata.com/influxdb/v2.1/reference/syntax/line-protocol/
+        This class holds measurements and renders them as QuestDB line protocol; InfluxDB lines are
+        built by the handler with gillbates-influxdb-client.
     """
 
     default_box_tag_key = "box"
@@ -121,7 +118,7 @@ class FritzMeasurement:
         if precision is None:
             precision = self.default_timestamp_precision
 
-        if precision not in WritePrecision.VALID:
+        if precision not in (WritePrecision.MS, WritePrecision.US, WritePrecision.S):
             raise ValueError(f"invalid timestamp precision '{precision}'")
 
         if precision == WritePrecision.MS:
@@ -169,64 +166,11 @@ class FritzMeasurement:
 
         return tags
 
-    # Int fields are signed 64-bit; glitched AVM byte counters near 2**64 would poison the batch.
-    INT64_MIN = -(2 ** 63)
-    INT64_MAX = 2 ** 63 - 1
-
-    @staticmethod
-    def _escape_line_token(value: object, *, escape_equals: bool = True) -> str:
-        escaped = (
-            str(value)
-            .replace("\r", "\\r")
-            .replace("\n", "\\n")
-            .replace(",", "\\,")
-            .replace(" ", "\\ ")
-        )
-        if escape_equals:
-            escaped = escaped.replace("=", "\\=")
-        return escaped
-
-    @classmethod
-    def _escape_tag(cls, value: object, *, is_key: bool = False, escape_backslashes: bool = True) -> str:
-        """Escape a tag key or value; a line break (or a backslash in a key) is rejected."""
-        text = str(value)
-        if "\r" in text or "\n" in text or (is_key and ("\\" in text or not text)):
-            raise ValueError(f"tag {'key' if is_key else 'value'} {text!r} cannot be written")
-        if not is_key and not escape_backslashes and text.endswith("\\"):
-            raise ValueError("InfluxDB cannot represent a tag value ending with a backslash")
-        # QuestDB decodes doubled backslashes; InfluxDB keeps backslashes before ordinary letters.
-        return cls._escape_line_token(text.replace("\\", "\\\\") if not is_key and escape_backslashes else text)
-
-    @staticmethod
-    def _escape_field_string(value: str) -> str:
-        normalized = value.replace("\r", "\\r").replace("\n", "\\n")
-        return '"' + normalized.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-    def line_protocol_series(
-        self, measurement_name: str, exclude_tags: frozenset[str] = frozenset(), *, escape_tag_backslashes: bool = True,
-    ) -> str:
-        """
-            returns the escaped measurement name plus tag set, which identifies the series of this point
-        """
-
-        tags_str = ""
-        tags = {
-            k: v for k, v in self.tags.items()
-            if k not in exclude_tags and v is not None and str(v) != ""
-        }
-        if tags:
-            # Escaping rules: https://docs.influxdata.com/influxdb/v2/reference/syntax/line-protocol/#special-characters
-            escaped_tags = [
-                f"{self._escape_tag(k, is_key=True)}={self._escape_tag(v, escape_backslashes=escape_tag_backslashes)}"
-                for k, v in sorted(tags.items())
-            ]
-            tags_str = "," + ",".join(escaped_tags)
-
-        # escape measurement name (per-measurement override wins over the default)
+    def line_protocol_series(self, measurement_name: str, exclude_tags: frozenset[str] = frozenset()) -> str:
+        """Return the QuestDB series identifier for this measurement."""
+        tags = {key: value for key, value in self.tags.items() if key not in exclude_tags}
         effective_measurement = self.measurement if self.measurement is not None else measurement_name
-        escaped_meas = self._escape_line_token(effective_measurement, escape_equals=False)
-
-        return f"{escaped_meas}{tags_str}"
+        return format_questdb_series(effective_measurement, tags)
 
     def line_protocol_field(self, field_name: str | None = None) -> str:
         """
@@ -236,41 +180,15 @@ class FritzMeasurement:
         if self.value is None:
             return ""
 
-        fk = self._escape_line_token(self.name if field_name is None else field_name)
-        if isinstance(self.value, bool):
-            fv = "true" if self.value else "false"
-        elif isinstance(self.value, int):
-            if not (self.INT64_MIN <= self.value <= self.INT64_MAX):
-                _warn_unwritable(self.name, "integer outside the 64-bit range")
-                return ""
-            fv = f"{self.value}i"
-        elif isinstance(self.value, float):
-            if not isfinite(self.value):
-                _warn_unwritable(self.name, "non-finite float")
-                return ""
-            fv = repr(self.value)
-        elif isinstance(self.value, str):
-            fv = self._escape_field_string(self.value)
-        else:
-            fv = f"{self.value}"
-
+        fk = escape_questdb_field_key(self.name if field_name is None else field_name)
+        try:
+            fv = format_questdb_field(self.value)
+        except (ValueError, TypeError) as error:
+            reason = "non-finite float" if isinstance(self.value, float) else str(error)
+            warn_unwritable(self.name, reason)
+            return ""
         return f"{fk}={fv}"
 
     def line_protocol_timestamp(self) -> int:
 
-        # timedelta division is exact; float seconds * 1e6 can be off by one microsecond
-        elapsed = self.timestamp - _EPOCH
-        if self.timestamp_precision == WritePrecision.MS:
-            return elapsed // timedelta(milliseconds=1)
-        if self.timestamp_precision == WritePrecision.US:
-            return elapsed // timedelta(microseconds=1)
-
-        return elapsed // timedelta(seconds=1)
-
-    def to_line_protocol(self, measurement_name: str) -> str:
-
-        field = self.line_protocol_field()
-        if not field:
-            return ""
-
-        return f"{self.line_protocol_series(measurement_name)} {field} {self.line_protocol_timestamp()}"
+        return to_epoch(self.timestamp, WritePrecision(self.timestamp_precision))

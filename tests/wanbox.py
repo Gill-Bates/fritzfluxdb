@@ -12,9 +12,9 @@ is simulated. Uptimes follow ``t`` so a scenario only sets start times.
 
 from datetime import UTC, datetime, timedelta
 
-import httpx
+import httpx2
+from gillbates_fritzbox_client.tr064.client import TR064Client
 
-from app.fritzbox.tr064.client import TR064Client
 from tests.fakebox import FakeFritzBox, FakeService
 
 TR64 = "tr64desc.xml"
@@ -82,8 +82,8 @@ class WanBox:
         self._publish()
 
     @staticmethod
-    def _refuse(request: httpx.Request) -> None:
-        raise httpx.ConnectError("simulated unreachable box", request=request)
+    def _refuse(request: httpx2.Request) -> None:
+        raise httpx2.ConnectError("simulated unreachable box", request=request)
 
     def _publish(self) -> None:
         up = self.status == "Connected"

@@ -1,0 +1,112 @@
+# zensical.toml
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+# Zensical configuration of the fritzFluxDB documentation site (replaces mkdocs.yml).
+# Build: zensical build --config-file zensical.toml --strict --clean
+[project]
+site_name = "fritzFluxDB Documentation"
+site_description = "Collect Fritz!Box metrics and write them to InfluxDB or QuestDB."
+site_author = "Gill-Bates"
+site_url = "https://gill-bates.github.io/fritzfluxdb/"
+repo_name = "Gill-Bates/fritzfluxdb"
+repo_url = "https://github.com/Gill-Bates/fritzfluxdb"
+edit_uri = "edit/main/docs/"
+docs_dir = "docs"
+site_dir = "site"
+use_directory_urls = true
+copyright = "Copyright &copy; 2026 Gill-Bates"
+extra_css = ["assets/stylesheets/extra.css"]
+# Keep contributor instructions out of the published site.
+exclude_docs = """
+AGENTS.md
+"""
+nav = [
+  { "Home" = "index.md" },
+  { "Getting started" = [
+    { "Installation" = "getting-started/installation.md" },
+    { "Docker Compose" = "getting-started/docker.md" },
+  ] },
+  { "Configuration" = [
+    { "Environment variables" = "configuration/environment.md" },
+    { "Polling and data model" = "configuration/data-model.md" },
+    { "Docker watchdog" = "configuration/watchdog.md" },
+  ] },
+  { "Storage" = [
+    { "Backend overview" = "storage/overview.md" },
+    { "InfluxDB" = "storage/influxdb.md" },
+    { "QuestDB" = "storage/questdb.md" },
+  ] },
+  { "Monitoring" = [
+    { "Grafana dashboards" = "monitoring/grafana.md" },
+    { "Troubleshooting" = "monitoring/troubleshooting.md" },
+  ] },
+  { "Reference" = [
+    { "Changelog" = "changelog.md" },
+    { "License" = "license.md" },
+  ] },
+]
+
+# Both are on by default and stated so the checks cannot be lost; `--strict`
+# turns any warning into a failure.
+[project.validation]
+invalid_links = true
+invalid_link_anchors = true
+
+[project.theme]
+variant = "classic"
+language = "en"
+features = [
+  "navigation.instant",
+  "navigation.tracking",
+  "navigation.tabs",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.footer",
+  "search.suggest",
+  "search.highlight",
+  "search.share",
+  "content.code.copy",
+  "content.code.annotate",
+  "content.tabs.link",
+]
+palette = [
+  { media = "(prefers-color-scheme)", toggle = { icon = "material/brightness-auto", name = "Switch to light mode" } },
+  { media = "(prefers-color-scheme: light)", scheme = "default", primary = "indigo", accent = "deep orange", toggle = { icon = "material/brightness-7", name = "Switch to dark mode" } },
+  { media = "(prefers-color-scheme: dark)", scheme = "slate", primary = "indigo", accent = "deep orange", toggle = { icon = "material/brightness-4", name = "Switch to system preference" } },
+]
+
+[project.plugins.search]
+
+[project.plugins.minify]
+minify_html = true
+
+[project.markdown_extensions]
+abbr = {}
+admonition = {}
+attr_list = {}
+def_list = {}
+footnotes = {}
+md_in_html = {}
+toc.permalink = true
+toc.toc_depth = 3
+pymdownx.betterem.smart_enable = "all"
+pymdownx.caret = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.highlight.anchor_linenums = true
+pymdownx.highlight.line_spans = "__span"
+pymdownx.highlight.pygments_lang_class = true
+pymdownx.inlinehilite = {}
+pymdownx.keys = {}
+pymdownx.mark = {}
+pymdownx.smartsymbols = {}
+pymdownx.superfences.custom_fences = [
+  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+]
+pymdownx.tabbed.alternate_style = true
+pymdownx.tasklist.custom_checkbox = true
+pymdownx.tilde = {}
+
+[project.extra]
+generator = false

@@ -197,6 +197,149 @@ def test_delete_without_credentials(monkeypatch, capsys):
     assert "failed=1.6.2-amd64,1.6.2-arm64" in capsys.readouterr().out
 
 
+def test_delete_uses_the_declared_intents(monkeypatch, tmp_path, capsys):
+    seen = fake_hub(monkeypatch, {"1.6.2-arm64": 204})
+    (tmp_path / "arm64").write_text("arm64")
+    assert rn.main(["delete", "--version", "1.6.2", "--intents-dir", str(tmp_path)]) == 0
+    assert [url for method, url in seen if method == "DELETE"] == [
+        f"{rn.HUB}/v2/repositories/giiibates/fritzfluxdb/tags/1.6.2-arm64/"
+    ]
+    assert "deleted=1.6.2-arm64" in capsys.readouterr().out
+
+
+def test_delete_without_intents_touches_nothing(monkeypatch, tmp_path):
+    seen = fake_hub(monkeypatch, {})
+    for directory in (tmp_path, tmp_path / "missing"):
+        assert rn.main(["delete", "--version", "1.6.2", "--intents-dir", str(directory)]) == 0
+    assert seen == []
+
+
+def test_delete_refuses_an_intent_that_is_no_architecture(monkeypatch, tmp_path):
+    seen = fake_hub(monkeypatch, {})
+    (tmp_path / "latest").write_text("x")
+    assert rn.main(["delete", "--version", "1.6.2", "--intents-dir", str(tmp_path)]) == 1
+    assert seen == []
+
+
+OLD = "sha256:" + "1" * 64
+NEW = "sha256:" + "2" * 64
+PUBLISHED = {
+    "1.2.0": OLD,
+    "1.3.3": OLD,
+    "1.3.3-arm64": OLD,
+    "1.3.4": NEW,
+    "1.3.4-amd64": OLD,
+    "1.3.4-rc.1": OLD,
+    "latest": NEW,
+    "candidate-1.3.3-11-1": OLD,
+    "sha256-abc.sig": OLD,
+    "edge": OLD,
+}
+
+
+class PruneHub:
+    """Serves the authenticated tag listing in pages of two and records deletions."""
+
+    def __init__(self, tags, overrides=None):
+        self.tags = dict(tags)
+        self.overrides = overrides or {}
+        self.deleted = []
+        self.headers = []
+
+    def __call__(self, method, url, headers=None, body=None):
+        self.headers.append(headers or {})
+        if url.endswith("/users/login"):
+            return 200, b'{"token": "hub-jwt"}'
+        path, _, query = url.partition("?")
+        if method == "DELETE":
+            tag = path.rstrip("/").rsplit("/", 1)[1]
+            self.deleted.append(tag)
+            del self.tags[tag]
+            return 204, b""
+        if not query:
+            return (200 if path.rstrip("/").rsplit("/", 1)[1] in self.tags else 404), b""
+        number = int(query.partition("&page=")[2] or 1)
+        if number in self.overrides:
+            return self.overrides[number]
+        names = sorted(self.tags)
+        following = f"{path}?page_size=100&page={number + 1}" if number * 2 < len(names) else None
+        results = [{"name": n, "digest": self.tags[n]} for n in names[(number - 1) * 2 : number * 2]]
+        return 200, json.dumps({"results": results, "next": following}).encode()
+
+
+@pytest.fixture
+def prune_hub(monkeypatch, capsys):
+    monkeypatch.setenv("DOCKERHUB_USERNAME", "owner")
+    monkeypatch.setenv("DOCKERHUB_TOKEN", "secret-pat")
+    monkeypatch.setattr(rn, "ABSENT_POLL_SECONDS", 0)
+
+    def run(version, tags, overrides=None):
+        hub = PruneHub(tags, overrides)
+        monkeypatch.setattr(rn, "request", hub)
+        try:
+            rn.prune_releases(version, "o/r")
+        finally:
+            captured = capsys.readouterr()
+            assert "secret-pat" not in captured.out + captured.err
+        return hub.deleted
+
+    return run
+
+
+def test_prune_deletes_older_releases_fragments_and_candidates_across_pages(prune_hub):
+    assert prune_hub("1.3.4", PUBLISHED) == [
+        "1.2.0",
+        "1.3.3",
+        "1.3.3-arm64",
+        "1.3.4-rc.1",
+        "candidate-1.3.3-11-1",
+    ]
+
+
+def test_prune_of_an_older_release_deletes_nothing(prune_hub):
+    assert prune_hub("1.3.3", PUBLISHED) == []
+
+
+def test_prune_of_a_prerelease_deletes_nothing(prune_hub):
+    assert prune_hub("1.4.0-rc.1", {**PUBLISHED, "1.4.0-rc.1": OLD}) == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {2: (500, b"")},
+        {1: (200, b"<html>")},
+        {1: (200, b'{"next": null}')},
+        {1: (200, b'{"results": [], "next": "https://example.org/x"}')},
+    ],
+)
+def test_prune_unexpected_answers_delete_nothing(prune_hub, overrides):
+    with pytest.raises(rn.ToolError):
+        prune_hub("1.3.4", PUBLISHED, overrides)
+
+
+@pytest.mark.parametrize("latest", [OLD, None])
+def test_prune_unverified_publication_deletes_nothing(prune_hub, latest):
+    tags = {**PUBLISHED, "latest": latest} if latest else {k: v for k, v in PUBLISHED.items() if k != "latest"}
+    with pytest.raises(rn.ToolError, match="same image"):
+        prune_hub("1.3.4", tags)
+
+
+def test_prune_failed_delete_names_the_permission(monkeypatch):
+    def hub(method, url, headers=None, body=None):
+        if url.endswith("/users/login"):
+            return 200, b'{"token": "jwt"}'
+        if method == "DELETE":
+            return 403, b""
+        return 200, json.dumps({"results": [{"name": t, "digest": d} for t, d in PUBLISHED.items()], "next": None}).encode()
+
+    monkeypatch.setenv("DOCKERHUB_USERNAME", "owner")
+    monkeypatch.setenv("DOCKERHUB_TOKEN", "secret")
+    monkeypatch.setattr(rn, "request", hub)
+    with pytest.raises(rn.ToolError, match="Delete permission"):
+        rn.prune_releases("1.3.4", "o/r")
+
+
 def test_check_prints_data_on_stdout_and_header_on_stderr(monkeypatch, capsys):
     monkeypatch.setattr(rn, "list_tags", lambda repo: ["1.5.0"])
     assert rn.main(["check", "--version", "1.6.0"]) == 0

@@ -26,17 +26,17 @@ value of the same option. Values shown as `<placeholder>` are not real credentia
 | `FRITZBOX_WAN_WATCH_INTERVAL` | `5` | Seconds between WAN/DSL status checks used to classify interruptions; `0` turns it off, otherwise `2` to `60`. Independent of `FRITZBOX_REQUEST_INTERVAL`. |
 | `FRITZBOX_BOX_TAG` | `fritz.box` | Tag used to identify the box. |
 | `FRITZBOX_TIMEZONE` | `Europe/Berlin` | IANA timezone of the FRITZ!Box, used to interpret its local timestamps (router log, call list). |
-| `FRITZBOX_CA_FILE` | — | Optional PEM file with the FRITZ!Box certificate or its CA; verifies the HTTPS Lua endpoint. |
+| `FRITZBOX_CA_FILE` | — | Optional PEM file with the FRITZ!Box certificate or its CA; verifies the HTTPS web interface endpoint. |
 
 Set `FRITZBOX_TIMEZONE` to the timezone configured on the box itself. The named zone is kept as-is
 so that daylight-saving changes are applied per timestamp; the daemon only compares it against the
 box's reported local time at startup and logs a warning when the two disagree.
 
 The TR-064 connection detects HTTP or HTTPS automatically and accepts the FRITZ!Box's private
-certificate. For the Lua (web) endpoint, the certificate is **not verified** by default: the
+certificate. For the web interface endpoint, the certificate is **not verified** by default: the
 connection is encrypted but does not authenticate the box, so an active attacker on the network
 could impersonate it and read the session ID. The daemon logs one warning in that mode, which also covers the unverified TR-064 connection. Set
-`FRITZBOX_CA_FILE` to a PEM file with the box certificate (or its CA) to verify the Lua endpoint;
+`FRITZBOX_CA_FILE` to a PEM file with the box certificate (or its CA) to verify the web interface endpoint;
 only that file is trusted, and a failed verification aborts instead of falling back to HTTP. The
 certificate must match the configured `FRITZBOX_HOSTNAME`. The setting does not apply to TR-064.
 

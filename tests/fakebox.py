@@ -7,7 +7,7 @@
 """Shared FRITZ!Box fixture for the native TR-064 tests.
 
 ``FakeFritzBox`` serves realistic device descriptions, SCPDs and SOAP answers
-through ``httpx.MockTransport``. The layout follows the two-description
+through ``httpx2.MockTransport``. The layout follows the two-description
 structure of a real box (``igddesc.xml`` and ``tr64desc.xml``); it is an
 assumption from the library structure, not a capture of a real device.
 """
@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from xml.sax.saxutils import escape
 
-import httpx
+import httpx2
 
 TR64_NS = "urn:dslforum-org:service:"
 IGD_NS = "urn:schemas-upnp-org:service:"
@@ -189,7 +189,7 @@ class DigestVerifier:
     def _digest(self, text: str) -> str:
         return _HASHES[self.algorithm](text.encode()).hexdigest()
 
-    def challenge(self) -> httpx.Response:
+    def challenge(self) -> httpx2.Response:
         nonce = secrets.token_hex(16)
         with self._lock:
             self._nonces.add(nonce)
@@ -197,13 +197,13 @@ class DigestVerifier:
         if self.qop:
             parts.append(f'qop="{self.qop}"')
         parts.append(f"algorithm={self.algorithm}")
-        return httpx.Response(
+        return httpx2.Response(
             401,
             content=b"<html>unauthorized</html>",
             headers={"Content-Type": "text/html", "WWW-Authenticate": "Digest " + ", ".join(parts)},
         )
 
-    def check(self, request: httpx.Request) -> httpx.Response | None:
+    def check(self, request: httpx2.Request) -> httpx2.Response | None:
         """Return a challenge response, or ``None`` when the request is authorised."""
         header = request.headers.get("authorization", "")
         if not header.lower().startswith("digest "):
@@ -247,20 +247,20 @@ class DigestVerifier:
 
 
 class FakeFritzBox:
-    """In-memory FRITZ!Box answering through ``httpx.MockTransport``."""
+    """In-memory FRITZ!Box answering through ``httpx2.MockTransport``."""
 
     def __init__(self, services: list[FakeService] | None = None, *, digest: DigestVerifier | None = None) -> None:
         self.services = list(default_services() if services is None else services)
         self.digest = digest
         self.digest_only_posts = False  # a real box serves its descriptions without a login
-        self.requests: list[httpx.Request] = []
+        self.requests: list[httpx2.Request] = []
         self.calls: list[tuple[str, str]] = []  # (service name, action) of every SOAP POST
         self.responses: dict[str, tuple[int, str, str]] = {}  # path -> (status, content type, body)
-        self.responders: dict[str, Callable[[httpx.Request], httpx.Response]] = {}
-        self.hook: Callable[[httpx.Request], None] | None = None  # runs first; use to block or delay
+        self.responders: dict[str, Callable[[httpx2.Request], httpx2.Response]] = {}
+        self.hook: Callable[[httpx2.Request], None] | None = None  # runs first; use to block or delay
         self._results: dict[tuple[str, str], str] = {}
         self._denied: dict[tuple[str, str], int] = {}
-        self._transport_rules: list[tuple[str | None, type[httpx.TransportError], int | None]] = []
+        self._transport_rules: list[tuple[str | None, type[httpx2.TransportError], int | None]] = []
         self._transport_lock = threading.Lock()
 
     def drop(self, name: str) -> None:
@@ -290,12 +290,12 @@ class FakeFritzBox:
         """Answer ``service``.``action`` with a bare HTTP ``status`` (no challenge) for an authorised user."""
         self._denied[(service, action)] = status
 
-    def raise_transport(self, exc_type: type[httpx.TransportError], *, path: str | None = None, times: int | None = None) -> None:
+    def raise_transport(self, exc_type: type[httpx2.TransportError], *, path: str | None = None, times: int | None = None) -> None:
         """Raise ``exc_type`` for requests to ``path`` (all paths if ``None``), ``times`` times (always if ``None``)."""
         with self._transport_lock:
             self._transport_rules.append((path, exc_type, times))
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         path = request.url.path
         if self.hook is not None:
@@ -314,7 +314,7 @@ class FakeFritzBox:
             return self.responders[path](request)
         if path in self.responses:
             status, content_type, body = self.responses[path]
-            return httpx.Response(status, content=body.encode(), headers={"Content-Type": content_type})
+            return httpx2.Response(status, content=body.encode(), headers={"Content-Type": content_type})
         if request.method == "POST":
             for service in self.services:
                 if path == service.control_url:
@@ -322,18 +322,18 @@ class FakeFritzBox:
         for document in ("igddesc.xml", "tr64desc.xml"):
             if path == "/" + document:
                 listed = [s for s in self.services if s.document == document]
-                return self._xml(description_xml(listed)) if listed or document == "tr64desc.xml" else httpx.Response(404, text="")
+                return self._xml(description_xml(listed)) if listed or document == "tr64desc.xml" else httpx2.Response(404, text="")
         for service in self.services:
             if path == service.scpd_url:
                 return self._xml(scpd_xml(service))
-        return httpx.Response(404, content=b"<html>not found</html>", headers={"Content-Type": "text/html"})
+        return httpx2.Response(404, content=b"<html>not found</html>", headers={"Content-Type": "text/html"})
 
-    def _soap(self, service: FakeService, request: httpx.Request) -> httpx.Response:
+    def _soap(self, service: FakeService, request: httpx2.Request) -> httpx2.Response:
         action = request.headers.get("soapaction", "").strip('"').rpartition("#")[2]
         key = (service.name, action)
         self.calls.append(key)
         if key in self._denied:
-            return httpx.Response(self._denied[key], content=b"<html>denied</html>", headers={"Content-Type": "text/html"})
+            return httpx2.Response(self._denied[key], content=b"<html>denied</html>", headers={"Content-Type": "text/html"})
         if action not in service.actions:
             return self._soap_xml(soap_fault(401, "Invalid Action"), 500)
         body = self._results.get(key)
@@ -342,18 +342,18 @@ class FakeFritzBox:
         return self._soap_xml(body, 500 if "<s:Fault>" in body else 200)
 
     @staticmethod
-    def _soap_xml(body: str, status: int) -> httpx.Response:
-        return httpx.Response(status, content=body.encode(), headers={"Content-Type": 'text/xml; charset="utf-8"'})
+    def _soap_xml(body: str, status: int) -> httpx2.Response:
+        return httpx2.Response(status, content=body.encode(), headers={"Content-Type": 'text/xml; charset="utf-8"'})
 
     @staticmethod
-    def _xml(body: str) -> httpx.Response:
-        return httpx.Response(200, content=body.encode(), headers={"Content-Type": "text/xml"})
+    def _xml(body: str) -> httpx2.Response:
+        return httpx2.Response(200, content=body.encode(), headers={"Content-Type": "text/xml"})
 
-    def transport(self) -> httpx.MockTransport:
-        return httpx.MockTransport(self.handler)
+    def transport(self) -> httpx2.MockTransport:
+        return httpx2.MockTransport(self.handler)
 
-    def client(self, base_url: str = "http://fritz.box:49000") -> httpx.Client:
-        return httpx.Client(transport=self.transport(), base_url=base_url)
+    def client(self, base_url: str = "http://fritz.box:49000") -> httpx2.Client:
+        return httpx2.Client(transport=self.transport(), base_url=base_url)
 
     def fetch(self, path: str) -> bytes:
         """GET ``path`` through the transport and return the body bytes."""
@@ -370,10 +370,10 @@ class FakeFritzBox:
         use_tls: bool = False,
         generation: int = 0,
         discover: bool = True,
-        transport: httpx.BaseTransport | None = None,
+        transport: httpx2.BaseTransport | None = None,
     ):
         """Return a native ``TR064Client`` wired to this box (discovered unless ``discover=False``)."""
-        from app.fritzbox.tr064.client import TR064_VERIFY_TLS, TR064Client
+        from gillbates_fritzbox_client.tr064.client import TR064_VERIFY_TLS, TR064Client
 
         client = TR064Client(
             host,
@@ -382,7 +382,7 @@ class FakeFritzBox:
             password=password,
             use_tls=use_tls,
             verify=TR064_VERIFY_TLS,
-            timeout=httpx.Timeout(40.0, connect=10.0),
+            timeout=httpx2.Timeout(40.0, connect=10.0),
             transport=transport or self.transport(),
             generation=generation,
         )
@@ -391,10 +391,10 @@ class FakeFritzBox:
         return client
 
 
-def fail_scheme(box: FakeFritzBox, scheme: str = "https", exc_type: type[httpx.TransportError] = httpx.ConnectError) -> None:
+def fail_scheme(box: FakeFritzBox, scheme: str = "https", exc_type: type[httpx2.TransportError] = httpx2.ConnectError) -> None:
     """Make every request over ``scheme`` fail in the connection phase (e.g. HTTPS port closed)."""
 
-    def hook(request: httpx.Request) -> None:
+    def hook(request: httpx2.Request) -> None:
         if request.url.scheme == scheme:
             raise exc_type("simulated connection failure", request=request)
 
@@ -406,8 +406,9 @@ def attach_to_handler(monkeypatch, box: FakeFritzBox) -> list:
 
     The real client class runs unchanged; only the transport is injected.
     """
+    from gillbates_fritzbox_client.tr064.client import TR064Client
+
     from app.fritzbox import handler as handler_module
-    from app.fritzbox.tr064.client import TR064Client
 
     created: list[TR064Client] = []
 
@@ -430,7 +431,7 @@ def box_for_services(services) -> FakeFritzBox:
     ``WANIPConn`` and ``WANCommonIFC`` come from ``igddesc.xml`` like on a real box;
     each action returns the fields its service maps to metrics, typed by the metric suffix.
     """
-    from app.fritzbox.tr064.discovery import service_key
+    from gillbates_fritzbox_client.tr064.discovery import service_key
 
     offered = []
     for service in services:

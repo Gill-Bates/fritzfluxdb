@@ -1,4 +1,8 @@
-FROM python:3.13-slim AS base
+# The tested gillbates-* wheels arrive as the named context `wheels` (ci.yml job `wheels`); this
+# empty stage is only the default, so the file parses without it.
+FROM scratch AS wheels
+
+FROM python:3.14-slim AS base
 SHELL ["/bin/sh", "-eu", "-c"]
 
 # --- Runtime environment ---------------------------------------------------
@@ -13,7 +17,7 @@ WORKDIR ${APP_HOME}
 
 # upgrade first: picks up Debian security fixes already published for the
 # base image's packages (e.g. perl-base, libsqlite3, gzip, libpcre2) that
-# python:3.13-slim-trixie has not yet rebuilt with, so the Trivy release gate
+# python:3.14-slim-trixie has not yet rebuilt with, so the Trivy release gate
 # does not fail on CVEs Debian already fixed upstream.
 RUN apt-get update \
     && apt-get upgrade -y \
@@ -21,19 +25,22 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # --- Python package (cached layer) ------------------------------------------
-# pyproject.toml + app/ are installed as the "fritzfluxdb" distribution into
-# site-packages - not also copied to /app/app - so the app exists exactly
-# once in the image and app/utils/version.py reads the release version from the
-# pyproject.toml copied into APP_HOME. README.md is required by pyproject.toml's
-# readme= field. pip is removed once installed: the daemon never installs
-# anything at runtime, and pip's bundled third-party copies (pip/_vendor) are
-# the only source of CVE findings in this image. Dropping it also keeps the
-# runtime surface smaller. Dependency consistency is verified here, at build
-# time, while pip is still present.
+# The app is installed as the "fritzfluxdb" distribution into site-packages (not also
+# copied to /app/app); app/utils/version.py reads the version from the pyproject.toml in
+# APP_HOME. The gillbates-* packages arrive as the stripped wheels CI tested, bind-mounted from the
+# `wheels` context, so the image has neither git, the token nor their sources. pip is removed afterwards: its
+# vendored copies are the only CVE source here and the daemon installs nothing at runtime.
 COPY pyproject.toml README.md ./
 COPY app ./app
-RUN pip install --no-cache-dir . \
+RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
+    python -c 'import tomllib; print("\n".join(r for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if not r.lower().startswith("gillbates-")))' \
+       > /tmp/requirements.txt \
+    && pip install -r /tmp/requirements.txt /tmp/libs-wheels/gillbates_*.whl \
+    && pip install --no-deps . \
     && pip check \
+    && python -c 'import importlib, pathlib; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path("/tmp/libs-wheels").glob("gillbates_*.whl")]' \
+    && find /usr/local/lib -type d -name __pycache__ -path '*/gillbates_*' -prune -exec rm -rf {} + \
+    && rm -f /tmp/requirements.txt \
     && python -m pip uninstall -y pip \
     && rm -rf ./app
 
@@ -80,7 +87,7 @@ LABEL org.opencontainers.image.title="fritzFluxDB" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.created="${BUILD_DATE}" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MPL-2.0"
 RUN printf 'GIT_SHA=%s\nBUILD_DATE=%s\n' "${VCS_REF}" "${BUILD_DATE}" > /app/BUILD_INFO \
     && chmod 0444 /app/BUILD_INFO
 USER 10001:10001

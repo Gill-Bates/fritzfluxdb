@@ -1,19 +1,19 @@
 // .github/scripts/create-release.js
 //
-// Creates or updates the GitHub Release for a published image. Called from the
+// Replaces the GitHub Release for a published image. Called from the
 // release workflow via actions/github-script:
 //
 //   await require('./.github/scripts/create-release.js')({ github, context });
 //
 // Inputs (env): VERSION, IMAGE_NAME, ARCHES (space-separated, e.g. "amd64 arm64"),
-// LATEST_MOVED ("true" when the promote job moved the latest tag).
+// LATEST_MOVED ("true" when the create-manifest job moved the latest tag).
 // Expects per architecture, as downloaded by the workflow:
 //   trivy-reports/trivy-findings-<arch>/trivy-<arch>.json    (attached as asset)
 //   trivy-reports/trivy-findings-<arch>/trivy-<arch>.status  (one-line verdict)
 //
-// A new release is created as a draft and only published once every asset is
-// attached and the asset list equals the expected one. A rerun that finds a
-// published release only verifies its assets and never uploads again.
+// Every release of the tag (drafts included) is deleted first, as the rebuilt image
+// replaced the old one on Docker Hub. The new release is created as a draft and only
+// published once every asset is attached and the asset list equals the expected one.
 
 'use strict';
 
@@ -135,78 +135,55 @@ module.exports = async ({ github, context }) => {
     prerelease: isPrerelease,
   };
 
-  // listReleases also returns drafts (getReleaseByTag does not), so a draft
-  // left behind by an interrupted run is reused instead of duplicated.
+  // listReleases also returns drafts (getReleaseByTag does not), so a draft left
+  // behind by an interrupted run is replaced as well.
   const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
-  let release = releases.find((r) => r.tag_name === tagName);
-  const expectedAssets = reports.map((r) => r.assetName);
-  const listAssets = async () => (await github.paginate(
-    github.rest.repos.listReleaseAssets, { owner, repo, release_id: release.id, per_page: 100 },
-  )).map((a) => a.name);
-
-  if (release && !release.draft) {
-    const problem = assetMismatch(await listAssets(), expectedAssets);
-    if (problem) throw new Error(`Published release ${tagName} has the wrong assets: ${problem}`);
-    console.log(`Release ${tagName} is already published with the expected assets`);
-    return;
+  for (const old of releases.filter((r) => r.tag_name === tagName)) {
+    await github.rest.repos.deleteRelease({ owner, repo, release_id: old.id });
+    console.log(`Deleted previous release ${tagName} (id ${old.id}, draft: ${old.draft})`);
   }
 
-  if (!release) {
-    // target_commitish pins a not-yet-existing tag to the commit this run
-    // built; without it GitHub would create the tag on the default branch.
-    ({ data: release } = await github.rest.repos.createRelease({
-      ...releaseFields,
-      target_commitish: context.sha,
-      draft: true,
-    }));
-    console.log(`Created draft release ${tagName}`);
-  }
+  // make_latest is a string in the API; a prerelease or an older version never takes it.
+  const makeLatest = latestMoved && !isPrerelease ? 'true' : 'false';
+  // target_commitish pins a not-yet-existing tag to the commit this run built;
+  // without it GitHub would create the tag on the default branch.
+  const { data: release } = await github.rest.repos.createRelease({
+    ...releaseFields,
+    target_commitish: context.sha,
+    draft: true,
+    make_latest: makeLatest,
+  });
+  console.log(`Created draft release ${tagName}`);
 
-  // Run artifacts expire after retention-days; attaching the scan reports as
-  // release assets keeps the links in the body valid for as long as the
-  // release exists. Each report is uploaded under a staging name first, so an
-  // existing asset is only replaced once its successor is in place.
+  // Run artifacts expire after retention-days; attaching the scan reports as release
+  // assets keeps the links in the body valid for as long as the release exists.
   for (const report of reports) {
-    const stagingName = report.assetName + '.staging';
-    const existingAssets = release.assets || [];
-
-    for (const stale of existingAssets.filter((a) => a.name === stagingName)) {
-      await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: stale.id });
-    }
-
-    const { data: uploaded } = await github.rest.repos.uploadReleaseAsset({
+    await github.rest.repos.uploadReleaseAsset({
       owner,
       repo,
       release_id: release.id,
-      name: stagingName,
+      name: report.assetName,
       data: report.data,
       headers: {
         'content-type': 'application/json',
         'content-length': report.data.length,
       },
     });
-
-    for (const previous of existingAssets.filter((a) => a.name === report.assetName)) {
-      await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: previous.id });
-    }
-    await github.rest.repos.updateReleaseAsset({
-      owner,
-      repo,
-      asset_id: uploaded.id,
-      name: report.assetName,
-    });
     console.log(`Attached ${report.assetName}`);
   }
 
-  const problem = assetMismatch(await listAssets(), expectedAssets);
+  const assets = await github.paginate(
+    github.rest.repos.listReleaseAssets, { owner, repo, release_id: release.id, per_page: 100 },
+  );
+  const problem = assetMismatch(assets.map((a) => a.name), reports.map((r) => r.assetName));
   if (problem) throw new Error(`Draft ${tagName} is not ready to publish: ${problem}`);
 
   await github.rest.repos.updateRelease({
     ...releaseFields,
     release_id: release.id,
-    // A draft's tag does not exist yet; it is created on publish, at the commit this run built.
-    ...(release.draft ? { target_commitish: context.sha } : {}),
+    target_commitish: context.sha,
     draft: false,
+    make_latest: makeLatest,
   });
   console.log(`Published release ${tagName}`);
 };

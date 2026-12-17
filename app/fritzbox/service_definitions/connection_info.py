@@ -4,7 +4,8 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-from app.fritzbox.model import FritzBoxLinkTypes
+from gillbates_fritzbox_client.model import FritzBoxLinkTypes
+
 from app.fritzbox.service_definitions import lua_services
 from app.fritzbox.service_definitions.helpers import (
     parse_optional_json_response as prepare_json_response_data,

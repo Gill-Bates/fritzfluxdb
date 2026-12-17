@@ -11,9 +11,9 @@ import time
 from datetime import timedelta
 
 import pytest
+from gillbates_fritzbox_client.tr064.exceptions import TR064HttpUnauthorizedError
+from gillbates_fritzbox_client.wan_watch import WanWatcher
 
-from app.fritzbox.tr064.exceptions import TR064HttpUnauthorized
-from app.fritzbox.wan_watch import WanWatcher
 from tests.wanbox import ORIGIN, WanBox
 
 
@@ -34,7 +34,7 @@ def _watcher(session_ref: dict, link_type: str = "DSL") -> WanWatcher:
     return WanWatcher(
         lambda: session_ref["session"],
         lambda: link_type,
-        lambda exc: isinstance(exc, TR064HttpUnauthorized),
+        lambda exc: isinstance(exc, TR064HttpUnauthorizedError),
         log_once=lambda _key, _message: None,
     )
 
@@ -68,7 +68,7 @@ def test_interruption_is_detected_and_closed_through_the_real_client():
 
 
 def test_all_calls_failing_raises_unavailable_and_recovers():
-    from app.fritzbox.wan_watch import WanWatchUnavailable
+    from gillbates_fritzbox_client.wan_watch import WanWatchUnavailableError
 
     box = WanBox()
     clock = Clock(box)
@@ -76,7 +76,7 @@ def test_all_calls_failing_raises_unavailable_and_recovers():
     watcher = _watcher(session)
     _poll(watcher, box, clock, 5)
     box.set(fail=True)
-    with pytest.raises(WanWatchUnavailable):
+    with pytest.raises(WanWatchUnavailableError):
         _poll(watcher, box, clock, 5)
     box.set(fail=False)
     assert _poll(watcher, box, clock, 5) == []
@@ -95,9 +95,9 @@ def test_transient_time_error_does_not_pin_the_lifetime_fallback():
         if b"time1" in request.url.raw_path.lower():
             if real_hook_state["fail_time"]:
                 real_hook_state["fail_time"] = False
-                import httpx
+                import httpx2
 
-                raise httpx.ConnectError("simulated", request=request)
+                raise httpx2.ConnectError("simulated", request=request)
 
     box.fake.hook = hook
     _poll(watcher, box, clock, 5)
@@ -111,7 +111,7 @@ def test_transient_time_error_does_not_pin_the_lifetime_fallback():
 
 
 def test_closed_session_still_published_reports_unavailability():
-    from app.fritzbox.wan_watch import WanWatchUnavailable
+    from gillbates_fritzbox_client.wan_watch import WanWatchUnavailableError
 
     box = WanBox()
     clock = Clock(box)
@@ -119,7 +119,7 @@ def test_closed_session_still_published_reports_unavailability():
     watcher = _watcher(session)
     _poll(watcher, box, clock, 5)
     session["session"].close()
-    with pytest.raises(WanWatchUnavailable, match="published TR-064 session is closed"):
+    with pytest.raises(WanWatchUnavailableError, match="published TR-064 session is closed"):
         _poll(watcher, box, clock, 5)
     assert watcher._tracker.needs_attention
 
@@ -156,7 +156,7 @@ def test_session_swap_under_parallel_workers_ends_cleanly():
         t.join(timeout=5)
     assert not any(t.is_alive() for t in threads)
     assert time.monotonic() - started < 5
-    assert not errors or all(type(e).__name__ == "WanWatchUnavailable" for e in errors)
+    assert not errors or all(type(e).__name__ == "WanWatchUnavailableError" for e in errors)
     # After the swap the watcher answers through the new client.
     before = len(box.calls)
     _poll(watcher, box, clock, 5)

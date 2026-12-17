@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Index verification and promotion rules of tools/release_publish.py."""
+"""Index verification, version-tag replacement and latest rules of tools/release_publish.py."""
 
 import json
 
@@ -13,6 +13,7 @@ import release_publish as rp
 
 A = "sha256:" + "a" * 64
 B = "sha256:" + "b" * 64
+C = "sha256:" + "c" * 64
 MATRIX = json.dumps(
     {
         "include": [
@@ -48,7 +49,9 @@ class FakeRegistry:
             return self.digests[ref] + "\n"
         if args[:3] == ("buildx", "imagetools", "create"):
             tag = args[args.index("--tag") + 1]
-            digest = args[-1].split("@")[1]
+            sources = args[args.index("--tag") + 2 :]
+            # An index of several sources gets its own digest; a retag keeps the source digest.
+            digest = C if len(sources) > 1 else sources[0].split("@")[1]
             self.created.append(tag)
             self.digests[tag] = digest
             return ""
@@ -74,14 +77,6 @@ def registry(monkeypatch):
     return install
 
 
-def promote(version="1.6.2"):
-    args = rp.build_parser().parse_args(
-        ["promote", "--image", "o/r", "--version", version,
-         "--candidate", "candidate-x-1-1", "--digest", A]
-    )  # fmt: skip
-    return rp.run_promote(args)
-
-
 def test_platforms_ignore_attestation_entries():
     assert rp.platforms_of(INDEX) == ["linux/amd64", "linux/arm64"]
 
@@ -93,79 +88,94 @@ def test_missing_platform_fails():
         rp.require_platforms({"manifests": INDEX["manifests"][:1]}, entries)
 
 
+def publish(tmp_path, monkeypatch, version="1.6.2"):
+    monkeypatch.setenv("VERSION", version)
+    work = tmp_path / "w"
+    work.mkdir(exist_ok=True)
+    (work / "sources.txt").write_text(f"o/r@{A}\no/r@{B}\n")
+    (work / "index.json").write_text(json.dumps(INDEX))
+    args = rp.build_parser().parse_args(["publish", "--image", "o/r", "--work-dir", str(work)])
+    return rp.run_publish(args)
+
+
+def latest(version="1.6.2", digest=C):
+    args = rp.build_parser().parse_args(
+        ["latest", "--image", "o/r", "--version", version, "--digest", digest]
+    )
+    return rp.run_latest(args)
+
+
+def test_publish_writes_and_verifies_the_version_tag(registry, tmp_path, monkeypatch):
+    fake = registry({}, [])
+    assert publish(tmp_path, monkeypatch) == {"index_digest": C}
+    assert fake.created == ["o/r:1.6.2"]
+
+
+def test_publish_replaces_an_existing_version_tag(registry, tmp_path, monkeypatch, capsys):
+    fake = registry({"o/r:1.6.2": B}, ["1.6.2"])
+    assert publish(tmp_path, monkeypatch) == {"index_digest": C}
+    assert fake.digests["o/r:1.6.2"] == C
+    assert f"Replaced o/r:1.6.2: {B} -> {C}" in capsys.readouterr().err
+
+
+def test_publish_fails_when_the_registry_copy_differs(registry, tmp_path, monkeypatch):
+    registry({}, [], {"manifests": INDEX["manifests"][:2]})
+    with pytest.raises(rp.ToolError, match="differs from the verified index"):
+        publish(tmp_path, monkeypatch)
+
+
+def test_publish_fails_on_a_missing_platform(registry, tmp_path, monkeypatch):
+    short = {"manifests": INDEX["manifests"][:1]}
+    registry({}, [], short)
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / "index.json").write_text(json.dumps(short))
+    (work / "sources.txt").write_text(f"o/r@{A}\no/r@{B}\n")
+    monkeypatch.setenv("VERSION", "1.6.2")
+    args = rp.build_parser().parse_args(["publish", "--image", "o/r", "--work-dir", str(work)])
+    with pytest.raises(rp.ToolError, match="index describes"):
+        rp.run_publish(args)
+
+
 def test_stable_newest_moves_latest(registry):
-    fake = registry({"o/r:candidate-x-1-1": A}, ["1.6.1", "1.6.2-rc.1"])
-    result = promote()
-    assert result == {"version_tag_added": "true", "latest_moved": "true"}
-    assert fake.created == ["o/r:1.6.2", "o/r:latest"]
+    fake = registry({"o/r:1.6.2": C}, ["1.6.1", "1.6.2", "1.6.2-rc.1"])
+    assert latest() == {"latest_published": "true"}
+    assert fake.created == ["o/r:latest"]
+    assert fake.digests["o/r:latest"] == C
 
 
 def test_older_release_keeps_latest(registry):
-    fake = registry({"o/r:candidate-x-1-1": A}, ["1.7.0"])
-    assert promote("1.6.2")["latest_moved"] == "false"
-    assert "o/r:latest" not in fake.created
+    fake = registry({"o/r:1.6.2": C}, ["1.7.0", "1.6.2"])
+    assert latest() == {"latest_published": "false"}
+    assert fake.created == []
 
 
 def test_prerelease_never_moves_latest(registry):
-    registry({"o/r:candidate-x-1-1": A}, ["1.6.1"])
-    assert promote("1.7.0-rc.1")["latest_moved"] == "false"
+    fake = registry({"o/r:1.7.0-rc.1": C}, ["1.6.1"])
+    assert latest("1.7.0-rc.1") == {"latest_published": "false"}
+    assert fake.created == []
 
 
-def test_existing_version_tag_with_same_digest_is_accepted(registry):
-    fake = registry({"o/r:candidate-x-1-1": A, "o/r:1.6.2": A}, ["1.6.2"])
-    assert promote()["version_tag_added"] == "false"
-    assert "o/r:1.6.2" not in fake.created
+def test_latest_needs_the_verified_version_digest(registry):
+    fake = registry({"o/r:1.6.2": B}, ["1.6.2"])
+    with pytest.raises(rp.ToolError, match="no longer resolves"):
+        latest()
+    assert fake.created == []
 
 
-def test_existing_version_tag_with_other_digest_fails(registry):
-    registry({"o/r:candidate-x-1-1": A, "o/r:1.6.2": B}, ["1.6.2"])
-    with pytest.raises(rp.ToolError, match="already exists"):
-        promote()
-
-
-def test_transient_inspect_error_never_creates_the_version_tag(registry, monkeypatch):
-    fake = registry({"o/r:candidate-x-1-1": A}, [])
+def test_transient_inspect_error_never_moves_latest(registry, monkeypatch):
+    fake = registry({"o/r:1.6.2": C}, [])
     original = fake.docker
 
     def flaky(*args):
-        if args[:3] == ("buildx", "imagetools", "inspect") and args[3] == "o/r:1.6.2":
+        if args[:3] == ("buildx", "imagetools", "inspect"):
             raise rp.ToolError("docker buildx imagetools failed: i/o timeout")
         return original(*args)
 
     monkeypatch.setattr(rp, "docker", flaky)
     with pytest.raises(rp.ToolError, match="i/o timeout"):
-        promote()
+        latest()
     assert fake.created == []
-
-
-def test_tag_listed_after_the_first_listing_is_not_overwritten(registry, monkeypatch):
-    fake = registry({"o/r:candidate-x-1-1": A}, [])
-    listings = iter([[], ["1.6.2"]])
-    monkeypatch.setattr(rp, "list_tags", lambda repo: next(listings))
-    with pytest.raises(rp.ToolError, match="cannot be resolved"):
-        promote()
-    assert fake.created == []
-
-
-def test_candidate_digest_change_fails(registry):
-    registry({"o/r:candidate-x-1-1": B}, [])
-    with pytest.raises(rp.ToolError, match="no longer resolves"):
-        promote()
-
-
-def test_candidate_with_missing_platform_fails(registry):
-    registry({"o/r:candidate-x-1-1": A}, [], {"manifests": INDEX["manifests"][:1]})
-    with pytest.raises(rp.ToolError, match="index describes"):
-        promote()
-
-
-def test_promote_refuses_a_release_tag_as_candidate():
-    args = rp.build_parser().parse_args(
-        ["promote", "--image", "o/r", "--version", "1.6.2",
-         "--candidate", "latest", "--digest", A]
-    )  # fmt: skip
-    with pytest.raises(rp.ToolError, match="not a candidate"):
-        rp.run_promote(args)
 
 
 def test_assemble_needs_every_digest(tmp_path, registry):

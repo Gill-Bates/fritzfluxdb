@@ -9,11 +9,11 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from ipaddress import ip_address
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
+from gillbates_questdb_client import DownsamplingProfile
 from pydantic import (
     ConfigDict,
     SecretStr,
@@ -30,16 +30,10 @@ log = get_logger()
 _QUESTDB_NAME = re.compile(r"[A-Za-z0-9_]{1,100}")
 
 
-@dataclass(frozen=True)
-class QuestDBDownsamplingProfile:
-    raw_retention_days: int
-    rollup_interval: str
-
-
-QUESTDB_DOWNSAMPLING_PROFILES: dict[str, QuestDBDownsamplingProfile] = {
-    "low": QuestDBDownsamplingProfile(raw_retention_days=30, rollup_interval="1m"),
-    "medium": QuestDBDownsamplingProfile(raw_retention_days=7, rollup_interval="1m"),
-    "high": QuestDBDownsamplingProfile(raw_retention_days=1, rollup_interval="5m"),
+QUESTDB_DOWNSAMPLING_PROFILES: dict[str, DownsamplingProfile] = {
+    "low": DownsamplingProfile(raw_retention_days=30, rollup_interval="1m"),
+    "medium": DownsamplingProfile(raw_retention_days=7, rollup_interval="1m"),
+    "high": DownsamplingProfile(raw_retention_days=1, rollup_interval="5m"),
 }
 QUESTDB_DOWNSAMPLING_STATE_TABLE = "_fritzfluxdb_downsampling"
 # Version, group count and hash together fix which view holds which column; changing any
@@ -327,7 +321,7 @@ class InfluxDBConfig(ConfigModel):
         return _db_label(info.data.get("version"))
 
     @model_validator(mode="after")
-    def _check_consistency(self, info: ValidationInfo) -> "InfluxDBConfig":
+    def _check_consistency(self, info: ValidationInfo) -> InfluxDBConfig:
         if (info.context or {}).get("lenient"):
             return self
 

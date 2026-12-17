@@ -6,7 +6,7 @@
 
 from dataclasses import dataclass
 
-import httpx
+import httpx2
 import pytest
 
 from app.fritzbox.service_definitions import (
@@ -97,8 +97,8 @@ def test_required_json_parser_rejects_404():
 
 @pytest.mark.parametrize("parser", [parse_required_json_response, parse_required_text_response])
 def test_parser_errors_do_not_include_lua_session_id(parser):
-    request = httpx.Request("GET", "https://fritz.box/data.lua?sid=sensitive-session-id")
-    response = httpx.Response(500, request=request)
+    request = httpx2.Request("GET", "https://fritz.box/data.lua?sid=sensitive-session-id")
+    response = httpx2.Response(500, request=request)
 
     with pytest.raises(ValueError) as error:
         parser(response)
@@ -108,7 +108,7 @@ def test_parser_errors_do_not_include_lua_session_id(parser):
 
 
 def test_parser_error_without_request_uses_unknown_path():
-    response = httpx.Response(500)
+    response = httpx2.Response(500)
 
     with pytest.raises(ValueError, match="unexpected HTTP status 500 for <unknown>"):
         parse_required_json_response(response)

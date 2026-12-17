@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 
 from app.influxdb import handler as qh
@@ -39,7 +39,7 @@ def questdb(container_factory):  # noqa: F811
 
 
 def _ok(url, sql):
-    body = httpx.get(f"{url}/exec", params={"query": sql}, timeout=120).json()
+    body = httpx2.get(f"{url}/exec", params={"query": sql}, timeout=120).json()
     assert "error" not in body, (body.get("error"), sql[:300])
     return body
 
@@ -47,7 +47,7 @@ def _ok(url, sql):
 def _wait_rows(url, table, minimum):
     count = None
     for _ in range(120):
-        body = httpx.get(f"{url}/exec", params={"query": f"SELECT count() FROM {table}"}, timeout=30).json()
+        body = httpx2.get(f"{url}/exec", params={"query": f"SELECT count() FROM {table}"}, timeout=30).json()
         count = body["dataset"][0][0] if "dataset" in body else None
         if count is not None and count >= minimum:
             return

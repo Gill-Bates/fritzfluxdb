@@ -1,34 +1,63 @@
 # Installation
 
+Run fritzFluxDB as a container with Docker Compose and see the first measurements in your database.
+
 ## Prerequisites
 
-- A FRITZ!Box reachable from the host running fritzFluxDB.
-- A database endpoint: QuestDB, InfluxDB v1, or InfluxDB v2.
-- Docker Engine with Docker Compose for the container deployment, or Python 3.13+ for local runs.
-- A Grafana instance if you want to use the supplied dashboards.
+- A FRITZ!Box reachable from the host that runs the container.
+- Docker Engine with Docker Compose.
+- A Grafana instance, if you want to use the supplied dashboards.
+- **Allow access for applications** enabled in the FRITZ!Box under
+  **Home Network > Network > Network Settings**. Without it the daemon stops at startup with exit
+  code `78`.
 
-The FRITZ!Box account must be allowed to access the TR-064 services used by the application. In the FRITZ!Box, enable **Home Network > Network > Network Settings > Allow access for applications**; without it fritzfluxdb stops at startup with exit code `78`.
-Lua-based collection is enabled only when the reported FRITZ!OS major version is at least 7.
+Data from the FRITZ!Box web interface (call list, router log, VPN, network hosts, system statistics)
+is collected only on FRITZ!OS 7 and newer.
 
-## Choose a deployment
+## Install
 
-| Situation | Recommended path |
-| --- | --- |
-| Home server or NAS | [Docker Compose](docker.md) |
-| Existing InfluxDB/QuestDB | Application-only container with your own Compose service |
-| Development or debugging | [Local development](../development/setup.md) |
+1. Choose a [backend](../storage/overview.md). QuestDB is recommended.
+2. Create `.env` from the basic template and the template of your backend:
 
-## Configuration order
+    ```bash
+    test -e .env || cat .env.example .env.questdb.example > .env
+    ```
 
-1. Choose the [backend](../storage/overview.md) and create its database, bucket, or table policy.
-2. Create a local `.env` from `.env.example` and either `.env.influxdb.example` or
-   `.env.questdb.example`, then enter the FRITZ!Box and backend settings.
-3. Start the daemon and inspect its logs for successful connection messages.
-4. Import the matching [Grafana dashboards](../monitoring/grafana.md), if required.
-5. Confirm that new timestamps and the expected measurement/table name are receiving data.
+    For InfluxDB, use `.env.influxdb.example` instead.
 
-## Updating
+3. Enter your FRITZ!Box and, for InfluxDB, your database settings in `.env`. The
+   [environment variables](../configuration/environment.md) page lists every option.
+4. Start the container with the Compose file of your backend:
 
-Pull the desired image tag and recreate the container. Keep the database storage volume and review
-the [changelog](../changelog.md) before changing versions. Database schema and retention changes
-are deliberately not performed by an automatic InfluxDB retention-policy migration.
+    ```bash
+    docker compose -f docker/docker-compose.questdb.yml up -d
+    ```
+
+    The [Docker Compose](docker.md) page lists the file for each backend.
+
+## Verify
+
+Follow the log until the daemon reports a connection to the FRITZ!Box and to the database:
+
+```bash
+docker compose -f docker/docker-compose.questdb.yml logs -f fritzfluxdb
+```
+
+Then check that new data arrives in your database. The measurement or table name contains the
+FRITZ!Box serial number (see [Polling and data model](../configuration/data-model.md#measurement-and-table-names)).
+If nothing arrives, see [Troubleshooting](../monitoring/troubleshooting.md).
+
+## Update
+
+Read the [changelog](../changelog.md) first, then pull the new image and recreate the container.
+The database volume stays in place.
+
+```bash
+docker compose -f docker/docker-compose.questdb.yml pull
+docker compose -f docker/docker-compose.questdb.yml up -d
+```
+
+## Next steps
+
+- Import the [Grafana dashboards](../monitoring/grafana.md).
+- Adjust the [configuration](../configuration/environment.md).

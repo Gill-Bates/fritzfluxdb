@@ -12,13 +12,13 @@ import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
 
 from app import main as app_main
 from app.fritzbox.config import FritzBoxConfig
 from app.fritzbox.handler import FritzBoxHandler
-from app.influxdb.handler import DatabaseConfigError, InfluxHandler, QuestDBVersionError
+from app.influxdb.handler import DatabaseConfigError, InfluxHandler
 from app.utils.cli_parser import parse_command_line
 from app.utils.measurement import FritzMeasurement
 from tests.fakebox import (
@@ -29,7 +29,7 @@ from tests.fakebox import (
     fail_scheme,
 )
 
-REAL_CLIENT = httpx.AsyncClient
+REAL_CLIENT = httpx2.AsyncClient
 BUILD = {"dataset": [["Build Information: QuestDB 10.2.0, JDK 25, Commit Hash abc"]]}
 
 
@@ -57,6 +57,15 @@ def test_invalid_log_level_is_a_permanent_configuration_error(
 
     assert error.value.code == 78
     assert "Invalid log level: INVALID" in capsys.readouterr().err
+
+
+def test_permanent_error_text_cannot_forge_a_second_log_line(capsys):
+    from app.utils.common import do_error_exit
+
+    with pytest.raises(SystemExit):
+        do_error_exit("bad value\n2026-01-01 00:00:00 UTC | INFO | fritzFlux | forged")
+
+    assert len(capsys.readouterr().err.splitlines()) == 1
 
 
 @pytest.mark.parametrize(
@@ -108,11 +117,13 @@ def make_handler(monkeypatch, no_database_env):
         monkeypatch.setenv("INFLUXDB_ORGANIZATION", "org")
         monkeypatch.setenv("INFLUXDB_BUCKET", "bucket")
         monkeypatch.setenv("INFLUXDB_TOKEN", "token")
+        # db.invalid is a remote plain-HTTP host: the app's credential gate needs this opt-in.
+        monkeypatch.setenv("INFLUXDB_ALLOW_PLAINTEXT_CREDENTIALS", "true")
 
         def client(*args, **kwargs):
-            return REAL_CLIENT(*args, transport=httpx.MockTransport(respond), **kwargs)
+            return REAL_CLIENT(*args, **{**kwargs, "transport": httpx2.MockTransport(respond)})
 
-        monkeypatch.setattr(httpx, "AsyncClient", client)
+        monkeypatch.setattr(httpx2, "AsyncClient", client)
         return InfluxHandler(configparser.ConfigParser())
 
     return build
@@ -128,7 +139,7 @@ def _no_real_fritzbox(monkeypatch):
 
 
 def _status(code):
-    return lambda request: httpx.Response(code, json=BUILD) if code == 200 else httpx.Response(code, text="nope")
+    return lambda request: httpx2.Response(code, json=BUILD) if code == 200 else httpx2.Response(code, text="nope")
 
 
 @pytest.mark.parametrize("db_type", ["influxdb_v1", "influxdb_v2", "questdb"])
@@ -149,7 +160,7 @@ def test_preflight_missing_influx_target_is_a_config_error(make_handler, db_type
 @pytest.mark.parametrize("db_type", ["influxdb_v1", "influxdb_v2", "questdb"])
 def test_preflight_unreachable_server_only_warns(make_handler, db_type, caplog):
     def refuse(request):
-        raise httpx.ConnectError("refused", request=request)
+        raise httpx2.ConnectError("refused", request=request)
 
     handler = make_handler(db_type, refuse)
     with caplog.at_level(logging.WARNING):
@@ -165,12 +176,34 @@ def test_preflight_passes_with_valid_settings(make_handler, db_type, ok, caplog)
     assert "preflight passed" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("plaintext_ok", "tls", "verify", "allow_insecure"),
+    [(True, False, True, True), (False, True, False, True), (False, True, True, False)],
+)
+def test_allow_insecure_follows_the_users_deliberate_options(make_handler, plaintext_ok, tls, verify, allow_insecure):
+    handler = make_handler("influxdb_v2", _status(204))
+    handler.config = handler.config.model_copy(
+        update={"allow_plaintext_credentials": plaintext_ok, "tls_enabled": tls, "verify_tls": verify}
+    )
+    client = handler._new_influx_client()
+    assert client.config.allow_insecure is allow_insecure
+    assert client.config.https is tls and client.config.verify_certificate is verify
+    assert client.config.token == "token" and client.config.timeout == handler.connection_timeout_v2
+
+
+def test_credentials_over_plain_http_without_the_opt_in_are_a_config_error(make_handler):
+    handler = make_handler("influxdb_v2", _status(204))
+    handler.config = handler.config.model_copy(update={"allow_plaintext_credentials": False})
+    with pytest.raises(DatabaseConfigError, match="plain HTTP"):
+        handler._new_influx_client()
+
+
 def test_influx_probe_sends_an_empty_write(make_handler):
     seen = []
 
     def respond(request):
         seen.append((request.url.path, request.content))
-        return httpx.Response(204)
+        return httpx2.Response(204)
 
     asyncio.run(make_handler("influxdb_v2", respond).preflight())
     assert seen == [("/api/v2/write", b"")]
@@ -178,7 +211,10 @@ def test_influx_probe_sends_an_empty_write(make_handler):
 
 async def _write_once(handler):
     # The client is created inside the loop and closed on every path, also when the write raises.
-    handler.client = httpx.AsyncClient(base_url=handler.base_url)
+    if handler.version == "questdb":
+        handler._questdb = handler.client = handler._new_questdb_client()
+    else:
+        handler.client = handler._new_influx_client()
     try:
         await handler.write_data(force=True)
     finally:
@@ -250,7 +286,7 @@ def test_disabled_tr064_access_is_flagged_in_both_protocol_attempts(monkeypatch,
 
 def test_unreachable_box_is_not_a_disabled_access(monkeypatch):
     box = FakeFritzBox()
-    box.raise_transport(httpx.ConnectError)
+    box.raise_transport(httpx2.ConnectError)
     attach_to_handler(monkeypatch, box)
     handler = FritzBoxHandler(_fritzbox_config())
     handler.connect()
@@ -276,7 +312,7 @@ def test_shutdown_during_the_https_attempt_skips_the_http_fallback(monkeypatch, 
 
     def signal_and_fail(request):
         handler.shutting_down = True
-        raise httpx.ConnectError("simulated connection failure", request=request)
+        raise httpx2.ConnectError("simulated connection failure", request=request)
 
     box.hook = signal_and_fail
     with caplog.at_level(logging.DEBUG):
@@ -373,7 +409,7 @@ def run_main(monkeypatch):
 
 def test_main_exits_78_when_the_database_rejects_the_settings(run_main):
     assert run_main(preflight_error=DatabaseConfigError("rejected")) == 78
-    assert run_main(preflight_error=QuestDBVersionError("too old")) == 78
+    assert run_main(preflight_error=DatabaseConfigError("QuestDB 9.3.2 is not supported; version 10 or newer is required")) == 78
 
 
 def test_main_exits_78_when_tr064_is_disabled(run_main):
@@ -418,10 +454,10 @@ def test_tr064_unverified_tls_logs_no_separate_notice(monkeypatch, caplog):
 def test_lua_unverified_tls_warning_is_logged_once_over_reconnects_and_relogins(monkeypatch, caplog):
     from app.fritzbox.handler import FritzBoxLuaHandler
 
-    real_client = httpx.Client
+    real_client = httpx2.Client
     xml = b"<SessionInfo><SID>0000000000000000</SID><Challenge>1234567z</Challenge></SessionInfo>"
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=xml))
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(transport=transport, **kw))
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, content=xml))
+    monkeypatch.setattr(httpx2, "Client", lambda **kw: real_client(transport=transport, **kw))
     handler = FritzBoxLuaHandler(_fritzbox_config())
     with caplog.at_level(logging.WARNING):
         for _ in range(5):
@@ -446,12 +482,12 @@ def _lua_handler(monkeypatch, outcomes):
 
     def respond(request):
         if "response" not in request.url.params:
-            return httpx.Response(200, content=CHALLENGE)
+            return httpx2.Response(200, content=CHALLENGE)
         attempts.append(1)
-        return httpx.Response(200, content=outcomes.pop(0))
+        return httpx2.Response(200, content=outcomes.pop(0))
 
-    real_client = httpx.Client
-    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(respond), **kw))
+    real_client = httpx2.Client
+    monkeypatch.setattr(httpx2, "Client", lambda **kw: real_client(transport=httpx2.MockTransport(respond), **kw))
     handler = FritzBoxLuaHandler(_fritzbox_config())
     handler.services = []
     return handler, attempts
@@ -717,7 +753,7 @@ def test_tr064_denied_actions_with_valid_login_are_classified_as_missing_rights_
 
 def test_tr064_unreachable_box_during_reconnect_is_not_counted_and_retried_with_backoff(monkeypatch):
     unreachable = FakeFritzBox()
-    unreachable.raise_transport(httpx.ConnectError)
+    unreachable.raise_transport(httpx2.ConnectError)
     handler, created = _tr064_operating(monkeypatch, unreachable, cycles=700)
     handler.session = _denying_box().tr064_client()
     with pytest.raises(_StopLoop):
@@ -892,7 +928,7 @@ def test_tr064_transport_error_in_a_query_backs_the_service_off(monkeypatch):
     handler, _ = _tr064_operating(monkeypatch, box, cycles=3)
     service = handler.services[0]
     handler.session = box.tr064_client()
-    box.raise_transport(httpx.ReadError)
+    box.raise_transport(httpx2.ReadError)
 
     assert handler._query_service_with_backoff(service) is False
 
@@ -917,7 +953,7 @@ def test_tr064_https_protocol_error_does_not_fall_back(monkeypatch):
 
 def test_tr064_read_timeout_during_the_https_probe_does_not_fall_back(monkeypatch):
     box = FakeFritzBox()
-    box.raise_transport(httpx.ReadTimeout, path="/tr64desc.xml")
+    box.raise_transport(httpx2.ReadTimeout, path="/tr64desc.xml")
     attach_to_handler(monkeypatch, box)
     handler = FritzBoxHandler(_fritzbox_config())
 
@@ -940,7 +976,7 @@ def test_tr064_closed_session_during_the_shutdown_is_logged_at_debug_level(monke
         assert handler.query_service_data(service) is False
 
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any("session was closed" in r.getMessage() for r in caplog.records)
+    assert any("TR064ClientClosedError" in r.getMessage() for r in caplog.records)
 
 
 def test_tr064_debug_log_names_the_action_parameters_but_not_their_values(monkeypatch, caplog):
@@ -1011,7 +1047,7 @@ def test_main_exits_78_when_the_writer_dies_during_the_shutdown_drain(run_main, 
 
 def test_unreachable_box_on_the_http_fallback_logs_no_traceback(monkeypatch, caplog):
     box = FakeFritzBox()
-    box.raise_transport(httpx.ConnectError)
+    box.raise_transport(httpx2.ConnectError)
     attach_to_handler(monkeypatch, box)
     handler = FritzBoxHandler(_fritzbox_config())
 

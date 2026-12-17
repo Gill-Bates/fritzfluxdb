@@ -82,6 +82,17 @@ def test_ancestry_is_checked_for_every_publishing_run(monkeypatch, tmp_path):
     assert calls == []
 
 
+def test_release_must_run_from_a_tag(monkeypatch, tmp_path):
+    monkeypatch.setattr(rm, "git", lambda *a: "")
+    pyproject = write_pyproject(tmp_path, "1.6.2")
+    branch = {"GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "main", "GITHUB_SHA": "abc"}
+    with pytest.raises(rm.MetaError, match="must run from tag v1.6.2"):
+        rm.metadata({**branch, "RELEASE": "true", "PUBLISH": "true"}, pyproject)
+    rm.metadata({**branch, "RELEASE": "false", "PUBLISH": "false"}, pyproject)
+    tag = {**branch, "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1.6.2"}
+    assert rm.metadata({**tag, "RELEASE": "true", "PUBLISH": "true"}, pyproject)["version"] == "1.6.2"
+
+
 def test_ancestry_failure_names_the_ref(monkeypatch, tmp_path):
     def fake_git(*args):
         if args[0] == "merge-base":

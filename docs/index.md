@@ -29,47 +29,36 @@ in [Docker Compose](getting-started/docker.md); the backends are compared in
     The examples in this documentation use placeholders only. Keep `.env`, tokens, passwords,
     and exported database credentials outside Git and never paste them into issue reports.
 
-## What the daemon does
+## How the data flows
 
 ```mermaid
 flowchart LR
     B["FRITZ!Box"]
-    subgraph C["fritzFluxDB container"]
-        W["Watchdog<br/>(entrypoint.sh)"]
-        F["Daemon"]
-        H["Healthcheck"]
-    end
-    I["InfluxDB v1/v2"]
-    Q["QuestDB 10+"]
+    F["fritzFluxDB"]
+    D["InfluxDB v1/v2<br/>or QuestDB"]
     G["Grafana"]
-    F <-->|"TR-064 SOAP, port 49443 (HTTPS), 49000 (HTTP fallback)<br/>and Lua login; FRITZ!Box user and password"| B
-    F -->|"HTTP line protocol, /write or /api/v2/write<br/>password (v1) or token (v2)"| I
-    F -->|"HTTP line protocol, /write<br/>optional basic auth"| Q
-    G -->|"InfluxQL or Flux queries"| I
-    G -->|"SQL over HTTP, /exec"| Q
-    W -->|"starts and restarts"| F
-    F -.->|"exit 78: watchdog parks"| W
-    H -.->|"checks PID file"| F
+    F -->|"polls"| B
+    F -->|"writes"| D
+    G -->|"reads"| D
 ```
 
-*Communication paths: the daemon polls the FRITZ!Box and writes to InfluxDB or QuestDB; Grafana reads from the backend. The watchdog restarts the daemon on failures but parks on exit status 78 (see [Watchdog](configuration/watchdog.md)).*
+*fritzFluxDB polls the FRITZ!Box and writes the measurements to InfluxDB or QuestDB. Grafana reads them from there.*
 
-The daemon polls the FRITZ!Box asynchronously, buffers measurements, and flushes them before a
-graceful shutdown when possible. The image runs as a non-root user with Tini and a
-[watchdog](configuration/watchdog.md).
+The container restarts the daemon after temporary failures and stops retrying when the configuration
+is wrong (see [Docker watchdog](configuration/watchdog.md)).
 
 ## Documentation map
 
 | Page | Content |
 | --- | --- |
-| [Installation](getting-started/installation.md) | Prerequisites and deployment choices |
+| [Installation](getting-started/installation.md) | Prerequisites, first start, and updates |
+| [Docker Compose](getting-started/docker.md) | Compose files and `.env` per backend |
 | [Environment variables](configuration/environment.md) | Runtime configuration |
 | [Polling and data model](configuration/data-model.md) | Collection cadence and measurement naming |
 | [Docker watchdog](configuration/watchdog.md) | Restart behaviour and exit codes |
 | [InfluxDB](storage/influxdb.md), [QuestDB](storage/questdb.md) | Backend-specific setup |
 | [Grafana dashboards](monitoring/grafana.md) | Import and datasource requirements |
 | [Troubleshooting](monitoring/troubleshooting.md) | Symptoms and fixes |
-| [Architecture](development/architecture.md) | Code layout and runtime flow |
 
 The [changelog](changelog.md) lists the released versions and their notes.
 The project is independent open source software and is not affiliated with FRITZ.com GmbH, Alt-Moabit 95, 10559 Berlin.

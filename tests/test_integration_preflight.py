@@ -13,7 +13,7 @@ import configparser
 import time
 from urllib.parse import urlparse
 
-import httpx
+import httpx2
 import pytest
 
 from app.influxdb.handler import DatabaseConfigError, InfluxHandler
@@ -35,7 +35,7 @@ def _wait_until(check, what: str) -> None:
         try:
             if check():
                 return
-        except httpx.HTTPError:
+        except httpx2.HTTPError:
             pass
         time.sleep(1)
     pytest.fail(f"{what} did not become ready")
@@ -46,7 +46,7 @@ def influx1(container_factory):  # noqa: F811
     env = {"INFLUXDB_HTTP_AUTH_ENABLED": "true", "INFLUXDB_ADMIN_USER": "admin",
            "INFLUXDB_ADMIN_PASSWORD": PASSWORD, "INFLUXDB_DB": "fritz"}
     url = container_factory(INFLUXDB_V1_IMAGE, 8086, env)
-    _wait_until(lambda: "fritz" in httpx.get(
+    _wait_until(lambda: "fritz" in httpx2.get(
         f"{url}/query", params={"q": "SHOW DATABASES", "u": "admin", "p": PASSWORD}, timeout=3).text, "InfluxDB 1")
     return url
 
@@ -59,14 +59,14 @@ def influx2(container_factory):  # noqa: F811
         "DOCKER_INFLUXDB_INIT_BUCKET": "b", "DOCKER_INFLUXDB_INIT_ADMIN_TOKEN": TOKEN,
     }
     url = container_factory(INFLUXDB_V2_IMAGE, 8086, env)
-    _wait_until(lambda: httpx.get(f"{url}/health", timeout=3).status_code == 200, "InfluxDB 2")
+    _wait_until(lambda: httpx2.get(f"{url}/health", timeout=3).status_code == 200, "InfluxDB 2")
     return url
 
 
 @pytest.fixture(scope="module")
 def questdb(container_factory):  # noqa: F811
     url = container_factory(QUESTDB_IMAGE, 9000, {"QDB_HTTP_USER": "admin", "QDB_HTTP_PASSWORD": PASSWORD})
-    _wait_until(lambda: httpx.get(f"{url}/exec", params={"query": "select 1"}, auth=("admin", PASSWORD),
+    _wait_until(lambda: httpx2.get(f"{url}/exec", params={"query": "select 1"}, auth=("admin", PASSWORD),
                                   timeout=3).status_code == 200, "QuestDB")
     return url
 

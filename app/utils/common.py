@@ -5,8 +5,13 @@
 #
 
 import os
-import sys
 from functools import cache
+
+from gillbates_logging import LineLog
+
+LOG_SOURCE = "fritzFlux"
+# Line format, stdout/stderr split and sanitising come from the shared logging package.
+LINE_LOG = LineLog(LOG_SOURCE)
 
 
 def do_error_exit(log_text):
@@ -19,7 +24,7 @@ def do_error_exit(log_text):
         the text to log as error
     """
 
-    print(f"Error: {log_text}", file=sys.stderr)
+    LINE_LOG.print_log("ERROR", "ERROR", log_text)
     # 78 keeps the entrypoint watchdog from restarting a daemon that cannot start with this config
     raise SystemExit(78)
 

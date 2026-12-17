@@ -9,15 +9,16 @@ import logging
 import threading
 from unittest.mock import Mock
 
-import httpx
+import httpx2
 import pytest
+from gillbates_logging import RateLimiter
 
 from app.fritzbox.config import FritzBoxConfig
 from app.fritzbox.handler import FritzBoxLuaHandler
 
 
 def mock_client(respond):
-    return httpx.Client(transport=httpx.MockTransport(respond), trust_env=False)
+    return httpx2.Client(transport=httpx2.MockTransport(respond), trust_env=False)
 
 
 def make_handler():
@@ -70,7 +71,7 @@ def test_connect_stops_on_an_invalid_challenge(monkeypatch):
 
     def respond(request):
         calls.append(request)
-        return httpx.Response(
+        return httpx2.Response(
             200, content=b"<SessionInfo><SID>0000000000000000</SID><Challenge>2$bad</Challenge></SessionInfo>"
         )
 
@@ -86,7 +87,7 @@ def test_only_http_200_reaches_the_response_parser(status_code):
     handler = make_handler()
     service = Mock(method="GET", url_path="/data.lua", response_parser=Mock(return_value={"ok": True}))
     service.name = "TestService"
-    handler.session = mock_client(lambda request: httpx.Response(status_code, content=b"{}"))
+    handler.session = mock_client(lambda request: httpx2.Response(status_code, content=b"{}"))
     result = handler.request(service, {})
 
     if status_code == 200:
@@ -112,8 +113,8 @@ def test_concurrent_expired_sessions_trigger_exactly_one_login():
         sid = request.url.params.get("sid")
         if sid == stale_sid:
             barrier.wait(timeout=5)  # both threads hold the stale sid before either reacts
-            return httpx.Response(403, content=b"")
-        return httpx.Response(200, content=b"{}")
+            return httpx2.Response(403, content=b"")
+        return httpx2.Response(200, content=b"{}")
     handler.session = mock_client(respond)
     service = Mock(method="GET", url_path="/data.lua", response_parser=Mock(return_value={"ok": True}))
     service.name = "TestService"
@@ -152,7 +153,7 @@ def test_wrong_credentials_are_flagged_as_permanent(monkeypatch):
         b"<SessionInfo><SID>0000000000000000</SID><Challenge>abcd1234</Challenge></SessionInfo>",
         b"<SessionInfo><SID>0000000000000000</SID><BlockTime>0</BlockTime></SessionInfo>",
     ])
-    session = mock_client(lambda request: httpx.Response(200, content=next(replies)))
+    session = mock_client(lambda request: httpx2.Response(200, content=next(replies)))
     monkeypatch.setattr(handler, "_build_session", lambda: setattr(handler, "session", session))
 
     handler.connect()
@@ -191,7 +192,7 @@ def test_measurement_conversion_error_does_not_log_the_value(caplog):
 
 def _request_failing_with_closed_socket(handler):
     def fail(request):
-        raise httpx.ReadError("[Errno 9] Bad file descriptor")
+        raise httpx2.ReadError("[Errno 9] Bad file descriptor")
 
     handler.session = mock_client(fail)
     service = Mock(method="POST", url_path="/data.lua", available=True)
@@ -200,8 +201,8 @@ def _request_failing_with_closed_socket(handler):
     return service
 
 
-@pytest.mark.parametrize(("shutting_down", "level"), [(True, "DEBUG"), (False, "ERROR")])
-def test_failed_request_is_an_error_only_outside_shutdown(caplog, shutting_down, level):
+@pytest.mark.parametrize("shutting_down", [True, False])
+def test_transport_failure_of_a_request_is_debug_only(caplog, shutting_down):
     caplog.set_level("DEBUG", logger="fritzFlux")
     handler = make_handler()
     handler.shutting_down = shutting_down
@@ -210,13 +211,113 @@ def test_failed_request_is_an_error_only_outside_shutdown(caplog, shutting_down,
     assert handler.request(service, additional_params={}) is None
 
     records = [r for r in caplog.records if "Unable to perform request" in r.getMessage()]
-    assert [r.levelname for r in records] == [level]
+    assert [r.levelname for r in records] == ["DEBUG"]
+    assert service.transient_failure is not None
+
+
+def _lua_service(name="System logs"):
+    from app.fritzbox.service_handler import FritzBoxLuaService
+
+    return FritzBoxLuaService({"name": name, "interval": 60, "os_min_versions": "7.39", "value_instances": {}})
+
+
+def _failing_handler(monkeypatch, outcome):
+    """Handler whose Lua requests fail transiently while outcome['ok'] is False."""
+    handler = make_handler()
+    handler.discovery_done = True
+
+    def request(service, additional_params, **_kwargs):
+        if outcome["ok"]:
+            return {}
+        service.transient_failure = "ReadError: boom"
+        return None
+
+    monkeypatch.setattr(handler, "request", request)
+    monkeypatch.setattr(handler, "extract_service_values", lambda *a, **k: None)
+    return handler
+
+
+def _run(handler, service):
+    service._next_request_monotonic = None
+    return handler._query_service_with_backoff(service)
+
+
+def test_transient_failures_report_only_after_threshold_then_recovery(caplog, monkeypatch):
+    from app.fritzbox import handler as handler_module
+    from app.fritzbox.service_definitions import helpers
+
+    helpers._limiter = RateLimiter()
+    caplog.set_level("DEBUG", logger="fritzFlux")
+    outcome = {"ok": False}
+    handler = _failing_handler(monkeypatch, outcome)
+    service = _lua_service()
+    threshold = handler_module.SERVICE_FAILURES_BEFORE_REPORT
+
+    for _ in range(threshold - 1):
+        assert _run(handler, service) is False
+    assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+    assert any("no data returned" in r.getMessage() and r.levelname == "DEBUG" for r in caplog.records)
+
+    for _ in range(3):
+        assert _run(handler, service) is False
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    assert "failed 3 consecutive" in warnings[0].getMessage()
+    assert "sid" not in warnings[0].getMessage()
+
+    outcome["ok"] = True
+    caplog.clear()
+    assert _run(handler, service) is True
+    assert _run(handler, service) is True
+    infos = [r for r in caplog.records if r.levelno >= logging.INFO]
+    assert [r.levelname for r in infos] == ["INFO"]
+    assert "recovered after" in infos[0].getMessage()
+
+
+def test_recovery_before_threshold_logs_nothing(caplog, monkeypatch):
+    caplog.set_level("DEBUG", logger="fritzFlux")
+    outcome = {"ok": False}
+    handler = _failing_handler(monkeypatch, outcome)
+    service = _lua_service()
+
+    _run(handler, service)
+    outcome["ok"] = True
+    _run(handler, service)
+
+    assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+
+
+def test_failure_during_shutdown_is_never_reported(caplog, monkeypatch):
+    caplog.set_level("DEBUG", logger="fritzFlux")
+    handler = _failing_handler(monkeypatch, {"ok": False})
+    handler.shutting_down = True
+    service = _lua_service()
+
+    for _ in range(5):
+        _run(handler, service)
+
+    assert not [r for r in caplog.records if r.levelno >= logging.INFO]
+
+
+def test_non_transient_failure_still_logs_error(caplog):
+    caplog.set_level("DEBUG", logger="fritzFlux")
+    handler = make_handler()
+    handler.discovery_done = True
+    handler.session = mock_client(lambda request: httpx2.Response(500))
+    service = _lua_service()
+    service.method, service.url_path, service.params = "POST", "/data.lua", {}
+
+    assert handler.query_service_data(service) is False
+
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert any("returned HTTP 500" in m for m in errors)
+    assert any("no data returned" in m for m in errors)
 
 
 def test_repeated_parser_failure_is_logged_once_per_interval(caplog):
     caplog.set_level("DEBUG", logger="fritzFlux")
     handler = make_handler()
-    handler.session = mock_client(lambda request: httpx.Response(200, content=b"{}"))
+    handler.session = mock_client(lambda request: httpx2.Response(200, content=b"{}"))
     service = Mock(method="POST", url_path="/data.lua", available=True)
     service.name = "Telephone - Call List"
     service.params = {}
@@ -236,7 +337,7 @@ def test_repeated_parser_failure_is_logged_once_per_interval(caplog):
 def test_changing_parser_message_stays_throttled_under_one_key(caplog):
     caplog.set_level("DEBUG", logger="fritzFlux")
     handler = make_handler()
-    handler.session = mock_client(lambda request: httpx.Response(200, content=b"{}"))
+    handler.session = mock_client(lambda request: httpx2.Response(200, content=b"{}"))
     service = Mock(method="POST", url_path="/data.lua", available=True)
     service.name = "Telephone - Call List"
     service.params = {}
@@ -274,7 +375,7 @@ def _login_with(handler, monkeypatch, *replies):
         reply = next(replies)
         if isinstance(reply, Exception):
             raise reply
-        return httpx.Response(200, content=reply)
+        return httpx2.Response(200, content=reply)
 
     session = mock_client(respond)
     monkeypatch.setattr(handler, "_build_session", lambda: setattr(handler, "session", session))
@@ -346,17 +447,17 @@ def test_normal_login_sets_the_session(monkeypatch):
 def test_http_fallback_login_succeeds_and_is_bounded(monkeypatch):
     handler = make_handler()
     seen = _login_with(
-        handler, monkeypatch, httpx.ConnectError("refused"), LOGIN_CHALLENGE, _session_info(GOOD_SID)
+        handler, monkeypatch, httpx2.ConnectError("refused"), LOGIN_CHALLENGE, _session_info(GOOD_SID)
     )
     assert [r.url.scheme for r in seen] == ["https", "http", "http"]
     assert handler.sid == GOOD_SID
     handler = make_handler()
-    seen = _login_with(handler, monkeypatch, httpx.ConnectError("refused"), b"<SessionInfo>" + b"x" * 70000)
+    seen = _login_with(handler, monkeypatch, httpx2.ConnectError("refused"), b"<SessionInfo>" + b"x" * 70000)
     assert [r.url.scheme for r in seen] == ["https", "http"]
     assert handler.sid is None
 
 
-@pytest.mark.parametrize("reply", [httpx.ConnectError("refused"), LOGIN_CHALLENGE])
+@pytest.mark.parametrize("reply", [httpx2.ConnectError("refused"), LOGIN_CHALLENGE])
 def test_shutdown_during_the_login_sends_no_further_request(monkeypatch, caplog, reply):
     handler = make_handler()
     seen = []
@@ -366,7 +467,7 @@ def test_shutdown_during_the_login_sends_no_further_request(monkeypatch, caplog,
         handler.shutting_down = True
         if isinstance(reply, Exception):
             raise reply
-        return httpx.Response(200, content=reply)
+        return httpx2.Response(200, content=reply)
 
     session = mock_client(respond)
     monkeypatch.setattr(handler, "_build_session", lambda: setattr(handler, "session", session))
@@ -388,6 +489,29 @@ def test_malformed_session_id_is_not_accepted(monkeypatch, sid):
     assert handler.auth_failed is False
 
 
+def test_unexpected_session_id_is_not_logged(monkeypatch, caplog):
+    handler = make_handler()
+    with caplog.at_level(logging.DEBUG):
+        _login_with(handler, monkeypatch, _session_info("0123456789abcdef"))
+    assert handler.sid is None
+    assert "0123456789abcdef" not in caplog.text
+    assert "Unexpected" in caplog.text
+
+
+@pytest.mark.parametrize(("block", "expected"), [
+    ("120", 120.0), ("inf", 0.0), ("nan", 0.0), ("-5", 0.0), ("1e999", 0.0),
+    ("999999", 3600.0), ("abc\nFORGED", 0.0),
+])
+def test_block_time_is_validated_and_capped(monkeypatch, caplog, block, expected):
+    handler = make_handler()
+    body = f"<SessionInfo><SID>{'0' * 16}</SID><BlockTime>{block}</BlockTime></SessionInfo>".encode()
+    with caplog.at_level(logging.DEBUG):
+        _login_with(handler, monkeypatch, LOGIN_CHALLENGE, body)
+    assert handler._block_seconds == expected
+    assert "FORGED" not in caplog.text
+    assert "inf" not in caplog.text.replace("info", "")
+
+
 def test_null_session_id_is_a_credentials_rejection(monkeypatch):
     handler = make_handler()
     _login_with(handler, monkeypatch, LOGIN_CHALLENGE, _session_info("0" * 16))
@@ -400,7 +524,7 @@ def test_oversized_data_response_is_rejected_without_reaching_the_parser(monkeyp
 
     monkeypatch.setattr(module, "MAX_LUA_DATA_BYTES", 1024)
     handler = make_handler()
-    handler.session = mock_client(lambda request: httpx.Response(200, content=b"x" * 2048))
+    handler.session = mock_client(lambda request: httpx2.Response(200, content=b"x" * 2048))
     service = Mock(method="GET", url_path="/data.lua", response_parser=Mock())
     service.name = "TestService"
     assert handler.request(service, {}) is None
@@ -417,7 +541,7 @@ def test_compressed_bomb_is_limited_by_the_decoded_size(monkeypatch):
     handler = make_handler()
     packed = gzip.compress(b"0" * 100_000)
     handler.session = mock_client(
-        lambda request: httpx.Response(200, content=packed, headers={"content-encoding": "gzip"})
+        lambda request: httpx2.Response(200, content=packed, headers={"content-encoding": "gzip"})
     )
     service = Mock(method="GET", url_path="/data.lua", response_parser=Mock())
     service.name = "TestService"
@@ -431,7 +555,7 @@ def test_decoded_response_reaches_the_parser_intact():
     handler = make_handler()
     packed = gzip.compress(b'{"ok": true}')
     handler.session = mock_client(
-        lambda request: httpx.Response(200, content=packed, headers={"content-encoding": "gzip"})
+        lambda request: httpx2.Response(200, content=packed, headers={"content-encoding": "gzip"})
     )
     service = Mock(method="GET", url_path="/data.lua", response_parser=lambda response: response.json())
     service.name = "TestService"
@@ -444,7 +568,7 @@ def test_service_parameters_cannot_override_the_session_id():
 
     def respond(request):
         seen.append(request)
-        return httpx.Response(200, content=b"{}")
+        return httpx2.Response(200, content=b"{}")
 
     handler.session = mock_client(respond)
     service = Mock(method="GET", url_path="/data.lua", response_parser=Mock(return_value={}))

@@ -215,7 +215,7 @@ def _silent_peer(conn, stop):
 
 
 def _trickling_peer(conn, stop):
-    # One byte per 0.3 s keeps every httpx read timeout (4 s here) from firing, so only the deadline can end it.
+    # One byte per 0.3 s keeps every httpx2 read timeout (4 s here) from firing, so only the deadline can end it.
     try:
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n\r\n")
         while not stop.wait(0.3):

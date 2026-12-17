@@ -6,30 +6,18 @@
 
 
 
-import threading
-import time
+from gillbates_logging import RateLimiter
 
 from app.utils.log import get_logger
 
 log = get_logger()
 
-_warning_lock = threading.Lock()
-_last_warning: dict[tuple, float] = {}
+_limiter = RateLimiter()
 
 
 def warn_rate_limited(key: tuple, message: str, *args, interval: float = 300.0) -> bool:
     """Log a warning at most once per interval and key; below that it stays at debug level."""
-    now = time.monotonic()
-    with _warning_lock:
-        last = _last_warning.get(key)
-        emit = last is None or now - last >= interval
-        if emit:
-            _last_warning[key] = now
-    if emit:
-        log.warning(message, *args)
-    else:
-        log.debug(message, *args)
-    return emit
+    return _limiter.warn(log, key, message, *args, interval=interval)
 
 
 def response_path(response) -> str:

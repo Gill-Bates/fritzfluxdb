@@ -1,7 +1,8 @@
 #
 # .github/workflows/ci.yml
 # Purpose: PR and push gate (lint, tests, manifest invariants, Dockerfile and workflow
-#   checks, source scan). docker-build.yml calls it as the release gate.
+#   checks, source scan, the one build of the gillbates wheels). docker-build.yml calls it as
+#   the release gate and builds its images from the wheels of that run.
 # Related: docker-build.yml (release), docs-build.yml (Pages), security.yml (image rescan).
 #
 
@@ -19,6 +20,10 @@ on:
       - main
   workflow_dispatch:
   workflow_call:
+    secrets:
+      # Read access to the private Gill-Bates/python-libraries repository.
+      RELEASE_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -34,12 +39,12 @@ jobs:
   # and fail the run early; parallel on purpose, a PR gate has no irreversible step.
   manifest:
     name: pyproject.toml is the only manifest
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The helper lives in the repository, so the checkout has to come first. It prints
@@ -75,12 +80,12 @@ jobs:
         run: python3 tools/check_manifest.py
   workflows:
     name: Workflow lint (actionlint + shellcheck)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The helper lives in the repository, so the checkout has to come first. It prints
@@ -97,7 +102,6 @@ jobs:
       # Exact release plus its published sha256 keeps workflow lint repeatable.
       - name: Install actionlint
         env:
-          # renovate: datasource=github-releases depName=rhysd/actionlint
           ACTIONLINT_VERSION: "1.7.12"
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
@@ -115,11 +119,11 @@ jobs:
 
   zizmor:
     name: Workflow security lint (zizmor)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The helper lives in the repository, so the checkout has to come first. It prints
@@ -143,12 +147,12 @@ jobs:
         run: '"$RUNNER_TEMP/zizmor/bin/zizmor" --no-progress --format=github .github/workflows'
   container:
     name: Dockerfile + shell scripts
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The helper lives in the repository, so the checkout has to come first. It prints
@@ -170,13 +174,77 @@ jobs:
 
       # BuildKit checks stages and COPY targets without running the build.
       - name: Dockerfile check
-        run: docker build --check -f docker/Dockerfile .
+        run: |
+          set -euo pipefail
+          docker build --check -f docker/Dockerfile .
+          docker build --check -f docker/Dockerfile.wheels .
 
+  # The gillbates-* wheels are built here once per run and architecture, in the base image
+  # family of docker/Dockerfile, and checked for compiled, stripped code. The check legs install
+  # them and docker-build.yml builds its images from them, so the wheels that pass the tests are
+  # the wheels that ship. Native runners: a CI runner wheel is not valid for the Debian image,
+  # arm64 needs its own.
+  wheels:
+    name: Wheels (${{ matrix.arch }})
+    # Fork pull requests get no repository secrets, so the private git dependencies cannot be built.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The helper lives in the repository, so the checkout has to come first. It prints
+      # the agent banner and points TMPDIR, TMP and TEMP at the job temp directory.
+      - name: Agent banner and job temp directory
+        run: python3 .github/scripts/ci_job_setup.py
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Require the private-repository token
+        env:
+          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: ': "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret (not available to pull requests from forks)}"'
+      # The token is a BuildKit secret, never an ARG or ENV. The target exports only the checked
+      # wheels, flat, into the directory uploaded below.
+      - name: Build and check the gillbates wheels
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          file: docker/Dockerfile.wheels
+          target: export
+          platforms: ${{ matrix.platform }}
+          pull: true
+          push: false
+          provenance: false
+          outputs: type=local,dest=${{ runner.temp }}/wheels
+          secrets: |
+            python_libraries_token=${{ secrets.RELEASE_TOKEN }}
+      - name: Upload wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheels/
+          retention-days: 30
+          if-no-files-found: error
   # ruff and pytest are independent, so they run as parallel legs instead of one
   # sequential job. Each leg installs the same pinned environment.
   check:
     name: Check (${{ matrix.check }})
-    runs-on: ubuntu-24.04
+    needs: wheels
+    # Fork pull requests get no repository secrets, so the wheels job (and with it this one) is skipped.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -184,7 +252,7 @@ jobs:
         check: [ruff, pytest]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -193,22 +261,39 @@ jobs:
       - name: Agent banner and job temp directory
         run: python3 .github/scripts/ci_job_setup.py
       - name: Set up Python
-        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           # Matches requires-python in pyproject.toml and the Python base of docker/Dockerfile.
-          python-version: '3.13'
+          python-version: '3.14'
           cache: 'pip'
           cache-dependency-path: pyproject.toml
-      # The requirement files are generated from pyproject.toml into the runner
-      # temp directory; wheels only, so no dependency builds from source.
+      # The wheels of this run's native amd64 leg, the same build the image takes; the other
+      # leg builds the arm64 set for the release.
+      - name: Download wheels
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
+      # The requirement files are generated from pyproject.toml into the runner temp directory;
+      # wheels only, so no dependency builds from source. The gillbates-* packages are split off
+      # and installed from the wheel artifact: no git and no token.
       - name: Install dependencies
+        env:
+          WHEELS_DIR: ${{ runner.temp }}/wheels
         run: |
           set -euo pipefail
           python tools/pyproject-deps.py dev > "$RUNNER_TEMP/requirements-ci.txt"
-          python tools/pyproject-deps.py >> "$RUNNER_TEMP/requirements-ci.txt"
-          cat "$RUNNER_TEMP/requirements-ci.txt"
-          pip install --only-binary=:all: -r "$RUNNER_TEMP/requirements-ci.txt"
+          python tools/pyproject-deps.py > "$RUNNER_TEMP/requirements-all.txt"
+          grep -v '^gillbates-' "$RUNNER_TEMP/requirements-all.txt" >> "$RUNNER_TEMP/requirements-ci.txt"
+          expected="$(grep -c '^gillbates-' "$RUNNER_TEMP/requirements-all.txt")"
+          found="$(find "$WHEELS_DIR" -maxdepth 1 -name 'gillbates_*.whl' | wc -l)"
+          if [ "$expected" -eq 0 ] || [ "$found" -ne "$expected" ]; then
+            echo "::error::expected $expected gillbates wheels in $WHEELS_DIR, found $found"
+            exit 1
+          fi
+          pip install --only-binary=:all: -r "$RUNNER_TEMP/requirements-ci.txt" "$WHEELS_DIR"/gillbates_*.whl
           pip check
+          python -c 'import importlib, pathlib, sys; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path(sys.argv[1]).glob("gillbates_*.whl")]' "$WHEELS_DIR"
       - name: Run ruff
         if: matrix.check == 'ruff'
         run: ruff check --output-format=github .
@@ -222,12 +307,12 @@ jobs:
         run: pytest -q -p no:xdist
   source-scan:
     name: Source secrets + misconfiguration
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The helper lives in the repository, so the checkout has to come first. It prints
@@ -243,8 +328,7 @@ jobs:
         # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
-          # renovate: datasource=github-releases depName=aquasecurity/trivy
-          version: v0.70.0
+          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
           cache: true
 
       # Exit 0 even with findings: the verdict comes from the report in the next step, and
@@ -273,7 +357,7 @@ jobs:
 
       - name: Upload Trivy report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trivy-source-report
           path: ${{ runner.temp }}/trivy-source.json
