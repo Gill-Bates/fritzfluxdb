@@ -102,10 +102,6 @@ module.exports = async ({ github, context }) => {
     : `linux/${arches[0]}`;
 
   const body = [
-    `## fritzFluxDB ${version}`,
-    '',
-    `**Docker Image:** \`docker pull ${imageName}:${version}\``,
-    '',
     '### Available Tags',
     `- \`${imageName}:${version}\` (${platformNote})`,
     latestMoved
