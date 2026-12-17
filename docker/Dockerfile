@@ -30,7 +30,7 @@ RUN apt-get update \
 # APP_HOME. The gillbates-* packages arrive as the stripped wheels CI tested, bind-mounted from the
 # `wheels` context, so the image has neither git, the token nor their sources. pip is removed afterwards: its
 # vendored copies are the only CVE source here and the daemon installs nothing at runtime.
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY app ./app
 RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
     python -c 'import tomllib; print("\n".join(r for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if not r.lower().startswith("gillbates-")))' \
