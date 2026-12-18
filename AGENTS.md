@@ -26,7 +26,7 @@ House rules for anyone, human or agent, who changes this repository. This is the
 - **Dependencies:** Maintain runtime and development dependency pins in `pyproject.toml` and regenerate the tracked `uv.lock` with uv when dependency resolution changes. Use the latest available stable version of external CI helpers. CI-only helper packages such as `psutil` in `.github/scripts/ci_job_setup.py` are installed unpinned.
 - **Supply-chain integrity controls:** Third-party GitHub Actions reference a reviewed full commit SHA with a human-readable version comment. `actionlint` comes from a checksum-verified release, and `zizmor` uses the exact workflow version. Follow the build and release artifact contract below for Trivy versioning.
 - Never invent an action SHA or a release checksum. Verify it against the publisher's authoritative release information before proposing a change.
-- **Trivy scanning is mandatory.** CI must run source secret and configuration scans; image builds/releases must run the container vulnerability scan; the scheduled security workflow must rescan the published image. A missing, failed, disabled, or unverifiable scan must never be counted as a passing security gate. Apply the finding policy configured in CI; do not silently skip or weaken it.
+- **Trivy scanning is mandatory.** CI must run source secret and configuration scans; image builds/releases must run the container vulnerability scan. Scans run on push, pull request and release; there is no scheduled scan. A missing, failed, disabled, or unverifiable scan must never be counted as a passing security gate. Apply the finding policy configured in CI; do not silently skip or weaken it.
 
 ## Checks before handing over
 
@@ -53,8 +53,8 @@ zizmor --no-progress --format=github .github/workflows
 | --- | --- |
 | `ci.yml` | Gate on branch pushes and PRs to `main`, also called by the release: `manifest`, `workflows` (actionlint), `zizmor`, `container`, `wheels` (once per architecture), `check` (matrix: `ruff` and `pytest` in parallel, installing those wheels), `source-scan` (mandatory Trivy secret and misconfiguration scanning). |
 | `docker-build.yml` | Tag `v*` or manual dispatch. `meta` → `lint-test` (calls `ci.yml`) and `registry-snapshot` → `build` (starts only after `lint-test` passed) (per architecture: downloads the wheels of that run, smoke test, mandatory Trivy scan of the recorded image ID, fragment push after an ID check) → `create-manifest` (waits for `build` and `lint-test`; version tag, replaced on rebuild; `latest` only for the newest stable) → `attest` → `cleanup-arch-tags` (always) → `cleanup-dockerhub-tags` (deletes older releases) → `create-release` (replaces the release) → `prune-replaced` (deletes replaced untagged objects). Docker Hub keeps only the newest release; `DOCKERHUB_TOKEN` needs Read, Write and Delete. |
-| `docs-build.yml` | Zensical build (`zensical.toml` at the repository root), link check, dependency scan (Trivy), deploy to GitHub Pages from `main`; PRs build only. Also runs weekly and after a completed `docker-build.yml` run. |
-| `security.yml` | Mandatory weekly Trivy rescan of the published `latest` image per platform digest; the verdict derives from the complete report. |
+| `docs-build.yml` | Zensical build (`zensical.toml` at the repository root), link check, dependency scan (Trivy), deploy to GitHub Pages from `main`; PRs build only. Also runs after a completed `docker-build.yml` run. |
+| `security.yml` | Manual Trivy rescan of the published `latest` image per platform digest; the verdict derives from the complete report. |
 
 - Every job with `steps:` starts with checkout and then `python3 .github/scripts/ci_job_setup.py` (runner banner, temporary directories on `RUNNER_TEMP`). Jobs that call a reusable workflow use the called workflow's setup steps.
 - No `${{ }}` expressions inside a `run:` or `script:` body: pass values through `env:`.
@@ -68,8 +68,8 @@ image once per target platform. Smoke-test and scan that image in the local Dock
 its image ID before pushing, and build the multi-arch index from the platform digests returned by
 the pushes. Attach attestations to the published digest. Use the scanner supplied by a reviewed,
 SHA-pinned Trivy action, or a release CLI verified by checksum or signature. Retain the full
-vulnerability report before filtering the blocking verdict. A scheduled rescan, where configured,
-scans the published platform digests.
+vulnerability report before filtering the blocking verdict. There is no scheduled scan;
+a manual rescan scans the published platform digests.
 
 Use the `python` compiled-distributions, `docker`, and `ci-pipelines` rules for `gillbates-*`.
 Build the stripped Cython wheels once per run, source revision, target platform and Python ABI.
