@@ -250,6 +250,24 @@ def test_verify_fails_for_a_missing_or_altered_checker_file(tmp_path, name):
         private_wheels.verify(root, lock, PREFIX)
 
 
+def test_several_locks_form_one_set_and_must_agree(tmp_path, capsys):
+    first, _ = _project(tmp_path, SOURCES_FORM)
+    second = tmp_path / "second.lock"
+    second.write_text(LOCK + LOCK.replace("demo", "extra"), encoding="utf-8")
+    extra = WHEEL.replace("demo", "extra")
+    root = _sealed(tmp_path, WHEEL)
+    _wheel(root / "wheels" / extra, name="gillbates-extra")
+    private_wheels.seal(root)
+    command = ["--lock", str(first), "--lock", str(second), "verify", str(root)]
+    assert private_wheels.main(command) == 0
+    assert [Path(line).name for line in capsys.readouterr().out.splitlines()] == [WHEEL, extra]
+    assert private_wheels.main(["--lock", str(first), "verify", str(root)]) == 1
+    assert "gillbates-extra is not in uv.lock" in capsys.readouterr().err
+    second.write_text(LOCK.replace("abc123", "def456"), encoding="utf-8")
+    assert private_wheels.main(command) == 1
+    assert "disagree on gillbates-demo" in capsys.readouterr().err
+
+
 def test_the_repository_lock_and_manifest_agree():
     assert private_wheels.requirements(ROOT / "uv.lock", ROOT / "pyproject.toml", PREFIX)
 
