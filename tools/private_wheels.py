@@ -60,7 +60,8 @@ def locked_packages(locks: Path | Sequence[Path], prefix: str) -> dict[str, dict
             data = _locked_source(package)
             known = found.setdefault(name, data)
             if known != data:
-                _fail(f"the lock files disagree on {name}: {known['tag']}#{known['commit']}, {data['tag']}#{data['commit']}")
+                pins = ", ".join(f"{pin['tag']}#{pin['commit']}" for pin in (known, data))
+                _fail(f"the lock files disagree on {name}: {pins}")
     return found
 
 
@@ -109,7 +110,8 @@ def requirements(lock: Path | Sequence[Path], pyproject: Path, prefix: str) -> l
     pins = pinned_tags(pyproject, prefix)
     stale = sorted(name for name, data in packages.items() if pins.get(name) != data["tag"])
     if stale or set(pins) != set(packages):
-        _fail(f"pyproject.toml and uv.lock disagree on the {prefix}* tags: {stale or sorted(set(pins) ^ set(packages))}")
+        differing = stale or sorted(set(pins) ^ set(packages))
+        _fail(f"pyproject.toml and uv.lock disagree on the {prefix}* tags: {differing}")
     return [
         f"{name} @ git+{data['repository']}@{data['commit']}#subdirectory={data['subdirectory']}"
         for name, data in sorted(packages.items())
@@ -154,7 +156,9 @@ def seal(root: Path) -> list[str]:
 
 
 def _safe_name(name: str) -> bool:
-    return not name.startswith("/") and "\\" not in name and all(part not in ("", ".", "..") for part in name.split("/"))
+    return (
+        not name.startswith("/") and "\\" not in name and all(part not in ("", ".", "..") for part in name.split("/"))
+    )
 
 
 def check_hash_list(root: Path) -> list[str]:
@@ -273,7 +277,7 @@ def imports(site_packages: Path, prefix: str) -> list[str]:
     for module in modules:
         try:
             importlib.import_module(module)
-        except Exception as error:
+        except ImportError as error:
             failed.append(f"{module}: {type(error).__name__}: {error}")
     if failed:
         _fail("; ".join(failed))
@@ -308,9 +312,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             lines = verify(args.directory, locks, args.prefix)
     except (OSError, ValueError, KeyError, tomllib.TOMLDecodeError) as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        sys.stderr.write(f"ERROR: {error}\n")
         return 1
-    print("\n".join(lines))
+    sys.stdout.write("\n".join(lines) + "\n")
     return 0
 
 
