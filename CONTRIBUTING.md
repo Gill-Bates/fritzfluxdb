@@ -18,7 +18,9 @@ python -m pip install '.[dev]'
 The shared `gillbates-*` packages are installed from tags of the private `Gill-Bates/python-libraries`
 repository, so the install needs git and read access to it. Only the job `wheels` in `ci.yml` uses the
 repository secret `RELEASE_TOKEN` for that read access (as BuildKit secret `python_libraries_token`); it
-builds the wheels once per run and architecture, and the tests and the image take those wheels.
+builds the wheels once per run and architecture from the commits recorded in `uv.lock` (`tools/private_wheels.py`) and
+exports them with the shared checker (pinned commit) and a `SHA256SUMS` list. The tests and the image verify the locked set and every hash, and install the public
+dependencies from `uv.lock` with `--require-hashes --only-binary :all:`.
 Pull requests from forks have no secret, so `wheels` and the jobs that need it are skipped. For local work on a package, install it
 editable from a checkout (`pip install -e <checkout>/packages/<name>`) after the command above.
 
@@ -172,7 +174,8 @@ wheel, deliberately unpinned, into the job temp directory to list the private ad
 | `tools/prune_replaced.py` | `registry-snapshot`, `prune-replaced` | Records the digests the tags reach (`snapshot`) and deletes those no tag reaches any more (`prune`). |
 | `tools/trivy_report.py` | `ci.yml`, `docker-build.yml`, `docs-build.yml`, `security.yml` | Evaluates a Trivy JSON report and proves the expected scan coverage. |
 | `tools/failure_issue.py` | `security.yml`, `docs-build.yml` | Opens or updates the tracking issue of a failed run. |
-| `tools/pyproject-deps.py` | `ci.yml`, `docs-build.yml` | Prints a dependency group of `pyproject.toml` as a requirements list. |
+| `tools/private_wheels.py` | `docker/Dockerfile.wheels`, `ci.yml`, `docker/Dockerfile`, `docker-build.yml` | Locked requirements of the `gillbates-*` packages, expected set for the shared checker, `SHA256SUMS` seal and verification of the artifact, import check of the image. |
+| `tools/pyproject-deps.py` | `docs-build.yml` | Prints a dependency group of `pyproject.toml` as a requirements list. |
 
 Every tool prints its usage with `--help`. Workflows are checked with actionlint and zizmor; the
 exceptions of zizmor are listed with reasons in `.github/zizmor.yml`.

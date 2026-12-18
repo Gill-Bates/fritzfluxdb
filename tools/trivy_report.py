@@ -6,9 +6,12 @@
 
 """Validate a Trivy JSON report, prove its coverage and print the markdown verdict.
 
+The report is the complete scan output. Blocking is derived here: a fixable CRITICAL or HIGH
+vulnerability without an unexpired --ignorefile entry, or any CRITICAL/HIGH misconfiguration or secret.
+
 Exit 0: valid report with coverage (findings are counted, not failed on).
-Exit 1: findings present and --fail-on-findings was given.
-Exit 2: scanner failure, meaning no valid report or the expected scan target is missing.
+Exit 1: blocking findings present and --fail-on-findings was not "false".
+Exit 2: scanner failure, meaning no valid report, an unreadable ignore file or a missing scan target.
 """
 
 from __future__ import annotations
@@ -17,6 +20,8 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Collection
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -28,9 +33,16 @@ HELP_URL = f"{REPO_URL}/blob/main/tools/{SCRIPT.name}"
 
 CLASSES = ("os-pkgs", "lang-pkgs", "config", "secret")
 SCOPE_LINE = (
-    "_Scope: HIGH/CRITICAL with a fix available; unfixed CVEs and "
-    "`.trivyignore` entries are excluded._"
+    "_Scope: complete report; fixable HIGH/CRITICAL without an unexpired `.trivyignore` "
+    "entry block, unfixed ones are counted only._"
 )
+SOURCE_SCOPE_LINE = (
+    "_Scope: complete report; HIGH/CRITICAL secrets and misconfigurations without an "
+    "unexpired `.trivyignore` entry block._"
+)
+SEVERITIES = ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL")
+VULN_CLASSES = ("os-pkgs", "lang-pkgs")
+IGNORE_LINE_RE = re.compile(r"^(\S+)\s+exp:(\d{4}-\d{2}-\d{2})$")
 # Trivy log lines that mean the scan gated on nothing or on stale rules.
 FORBIDDEN_LOG_LINES = ("No enabled scanners found", "Falling back to embedded checks")
 # Logged by Trivy (pkg/commands/artifact/run.go, v0.70.0) only when the secret scanner is on.
@@ -142,39 +154,116 @@ def _clean(value: Any) -> str:
     return re.sub(r"[`\r\n\t]+", " ", str(value))
 
 
-def collect_findings(report: dict[str, Any]) -> list[tuple[str, str, str, str]]:
-    """Return (severity, id, subject, detail) for every HIGH or CRITICAL finding."""
-    rows: list[tuple[str, str, str, str]] = []
+def today() -> date:
+    return date.today()
+
+
+def load_ignores(path: Path) -> frozenset[str]:
+    """Return the IDs of unexpired entries of a plain .trivyignore; any other line fails.
+
+    Every entry needs `exp:YYYY-MM-DD`; the entry stops applying on that date.
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as exc:
+        raise ScanError(f"ignore file missing or unreadable ({exc.__class__.__name__})") from exc
+    ids: set[str] = set()
+    for number, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = IGNORE_LINE_RE.match(line)
+        if match is None:
+            raise ScanError(f"{path.name}:{number} is not '<ID> exp:YYYY-MM-DD'")
+        try:
+            expires = date.fromisoformat(match[2])
+        except ValueError as exc:
+            raise ScanError(f"{path.name}:{number} has an invalid date") from exc
+        if today() < expires:
+            ids.add(match[1])
+        else:
+            log("warning", f"{path.name}:{number} {match[1]} expired on {expires}")
+    return frozenset(ids)
+
+
+class Findings:
+    """Rows are (severity, id, subject, detail); blocking ones decide the verdict."""
+
+    def __init__(self) -> None:
+        self.blocking: list[tuple[str, str, str, str]] = []
+        self.unfixed = {"CRITICAL": 0, "HIGH": 0}
+        self.ignored = 0
+
+    def add_unless_ignored(
+        self, severity: str, ident: str, target: str, ignores: Collection[str]
+    ) -> None:
+        if severity not in ("CRITICAL", "HIGH"):
+            return
+        if ident in ignores:
+            self.ignored += 1
+        else:
+            self.blocking.append((severity, ident, target, ""))
+
+    def count(self, severity: str) -> int:
+        return sum(1 for row in self.blocking if row[0] == severity)
+
+
+def _entry(item: Any, id_key: str) -> dict[str, Any]:
+    """Return a finding entry that names an ID and a known severity, else fail the scan."""
+    if not isinstance(item, dict) or item.get("Severity") not in SEVERITIES or not item.get(id_key):
+        raise ScanError("report holds an incomplete finding entry")
+    return item
+
+
+def collect_findings(report: dict[str, Any], ignores: Collection[str] = frozenset()) -> Findings:
+    """Split the findings of a complete report into blocking, unfixed and ignored."""
+    found = Findings()
     for r in results_of(report):
-        for v in r.get("Vulnerabilities") or []:
-            rows.append(
-                (
-                    v.get("Severity", ""),
-                    v.get("VulnerabilityID", ""),
-                    v.get("PkgName", ""),
-                    v.get("InstalledVersion", ""),
-                )
-            )
-        for m in r.get("Misconfigurations") or []:
+        target = r.get("Target", "")
+        for item in r.get("Vulnerabilities") or []:
+            v = _entry(item, "VulnerabilityID")
+            if not v.get("PkgName"):
+                raise ScanError("report holds an incomplete finding entry")
+            severity = v["Severity"]
+            if severity not in ("CRITICAL", "HIGH"):
+                continue
+            if not v.get("FixedVersion"):
+                found.unfixed[severity] += 1
+            elif v["VulnerabilityID"] in ignores:
+                found.ignored += 1
+            else:
+                detail = f"{v.get('InstalledVersion', '')} -> {v['FixedVersion']}"
+                found.blocking.append((severity, v["VulnerabilityID"], v["PkgName"], detail))
+        for item in r.get("Misconfigurations") or []:
+            m = _entry(item, "ID")
             if m.get("Status", "FAIL") == "FAIL":
-                rows.append(
-                    (m.get("Severity", ""), m.get("ID", ""), r.get("Target", ""), "")
-                )
-        for s in r.get("Secrets") or []:
-            rows.append(
-                (s.get("Severity", ""), s.get("RuleID", ""), r.get("Target", ""), "")
-            )
-    return [row for row in rows if row[0] in ("CRITICAL", "HIGH")]
+                found.add_unless_ignored(m["Severity"], m["ID"], target, ignores)
+        for item in r.get("Secrets") or []:
+            sec = _entry(item, "RuleID")
+            found.add_unless_ignored(sec["Severity"], sec["RuleID"], target, ignores)
+    return found
 
 
-def verdict_line(critical: int, high: int) -> str:
+def verdict_line(found: Findings, vuln_scan: bool) -> str:
+    critical, high = found.count("CRITICAL"), found.count("HIGH")
     if critical + high > 0:
-        return f"⚠️ {critical} CRITICAL, {high} HIGH with a fix available"
-    return "✅ No HIGH/CRITICAL findings with a fix available"
+        line = f"⚠️ {critical} CRITICAL, {high} HIGH with a fix available"
+    else:
+        line = "✅ No HIGH/CRITICAL findings with a fix available"
+    if not vuln_scan:
+        return f"{line.replace(' with a fix available', '')} (ignored: {found.ignored})"
+    return (
+        f"{line} (unfixed, not blocking: {found.unfixed['CRITICAL']} CRITICAL, "
+        f"{found.unfixed['HIGH']} HIGH; ignored: {found.ignored})"
+    )
 
 
 def render(
-    title: str | None, verdict: str, rows: list[tuple[str, ...]], limit: int
+    title: str | None,
+    verdict: str,
+    rows: list[tuple[str, ...]],
+    limit: int,
+    scope: str = SCOPE_LINE,
 ) -> str:
     """Build stdout: the bare verdict line, or the full summary block with a title."""
     if title is None:
@@ -182,7 +271,7 @@ def render(
     lines = [f"### {_clean(title)}", verdict]
     if verdict.startswith(FAILED_PREFIX):
         return "\n".join(lines)
-    lines += ["", SCOPE_LINE]
+    lines += ["", scope]
     if rows and limit > 0:
         lines.append("```")
         lines.extend("\t".join(_clean(c) for c in row) for row in rows[:limit])
@@ -212,13 +301,14 @@ def run_status(args: argparse.Namespace) -> int:
     covered = prove_coverage(report, args.expect_class, args.input)
     for line in [*covered, *prove_targets(report, args.expect_target)]:
         log("info", f"Covered {line}")
-    rows = collect_findings(report)
-    critical = sum(1 for row in rows if row[0] == "CRITICAL")
-    high = len(rows) - critical
-    verdict = verdict_line(critical, high)
+    ignores = load_ignores(args.ignorefile) if args.ignorefile else frozenset()
+    found = collect_findings(report, ignores)
+    vuln_scan = any(cls in VULN_CLASSES for cls in args.expect_class)
+    verdict = verdict_line(found, vuln_scan)
     write_verdict(args.verdict_file, verdict)
-    print(render(args.summary_title, verdict, rows, args.list))
-    if rows and args.fail_on_findings:
+    scope = SCOPE_LINE if vuln_scan else SOURCE_SCOPE_LINE
+    print(render(args.summary_title, verdict, found.blocking, args.list, scope))
+    if found.blocking and args.fail_on_findings == "true":
         log("error", verdict)
         return 1
     return 0
@@ -249,7 +339,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     status.add_argument("--input", type=Path, help="Scan input, required for 'secret'")
     status.add_argument(
-        "--fail-on-findings", action="store_true", help="Exit 1 on findings"
+        "--fail-on-findings",
+        nargs="?",
+        const="true",
+        default="false",
+        choices=("true", "false"),
+        help="Exit 1 on blocking findings; a value lets a workflow pass its gate switch",
+    )
+    status.add_argument(
+        "--ignorefile", type=Path, help="Plain .trivyignore applied to the verdict only"
     )
     status.add_argument(
         "--verdict-file", type=Path, help="Also write the verdict line here"

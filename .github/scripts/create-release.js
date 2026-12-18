@@ -115,8 +115,8 @@ module.exports = async ({ github, context }) => {
     ...reports.map((r) => `| ${r.arch} | ${r.verdict} | [${r.assetName}](${assetBase}/${r.assetName}) |`),
     `| run | workflow details | [Actions Run](${runUrl}) |`,
     '',
-    '> Scanned with [Trivy](https://trivy.dev/): HIGH and CRITICAL findings that have a fix available; ' +
-      'unfixed CVEs and entries in `.trivyignore` are not reported.',
+    '> Scanned with [Trivy](https://trivy.dev/): the attached report is complete. The verdict counts ' +
+      'HIGH and CRITICAL findings that have a fix available and no unexpired `.trivyignore` entry.',
     '',
     '### Changelog',
     readChangelogSection(version) || '_No matching CHANGELOG entry found for this version._',

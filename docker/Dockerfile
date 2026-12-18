@@ -1,8 +1,24 @@
+# syntax=docker/dockerfile:1
+# Builder and runtime share one Python base digest (docker/Dockerfile.wheels; tests/test_private_wheels.py).
+ARG PYTHON_IMAGE=python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f
+
 # The tested gillbates-* wheels arrive as the named context `wheels` (ci.yml job `wheels`); this
 # empty stage is only the default, so the file parses without it.
 FROM scratch AS wheels
 
-FROM python:3.14-slim AS base
+# uv only exports the locked public requirements here; it never reaches the runtime stage.
+FROM ${UV_IMAGE} AS uv
+FROM ${PYTHON_IMAGE} AS requirements
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY --from=uv /uv /usr/local/bin/uv
+RUN --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
+    --mount=type=bind,source=uv.lock,target=/src/uv.lock \
+    cd /src \
+    && uv export --frozen --no-dev --no-emit-project --no-annotate --no-header | { grep -v '^gillbates-' || true; } > /requirements.txt \
+    && test -s /requirements.txt
+
+FROM ${PYTHON_IMAGE} AS base
 SHELL ["/bin/sh", "-eu", "-c"]
 
 # --- Runtime environment ---------------------------------------------------
@@ -27,20 +43,23 @@ RUN apt-get update \
 # --- Python package (cached layer) ------------------------------------------
 # The app is installed as the "fritzfluxdb" distribution into site-packages (not also
 # copied to /app/app); app/utils/version.py reads the version from the pyproject.toml in
-# APP_HOME. The gillbates-* packages arrive as the stripped wheels CI tested, bind-mounted from the
-# `wheels` context, so the image has neither git, the token nor their sources. pip is removed afterwards: its
+# APP_HOME. The public dependencies install from the hashed export of uv.lock; the gillbates-* packages arrive as the stripped
+# wheels CI tested, checked against uv.lock from the `wheels` context (the job verified SHA256SUMS before passing it), so the image has neither git, the token nor their sources. pip is removed afterwards: its
 # vendored copies are the only CVE source here and the daemon installs nothing at runtime.
 COPY pyproject.toml README.md LICENSE ./
 COPY app ./app
 RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
-    python -c 'import tomllib; print("\n".join(r for r in tomllib.load(open("pyproject.toml", "rb"))["project"]["dependencies"] if not r.lower().startswith("gillbates-")))' \
-       > /tmp/requirements.txt \
-    && pip install -r /tmp/requirements.txt /tmp/libs-wheels/gillbates_*.whl \
+    --mount=type=bind,from=requirements,source=/requirements.txt,target=/tmp/requirements.txt \
+    --mount=type=bind,source=tools/private_wheels.py,target=/tmp/private_wheels.py \
+    --mount=type=bind,source=uv.lock,target=/tmp/uv.lock \
+    pip install --require-hashes --only-binary :all: --no-deps -r /tmp/requirements.txt \
+    && python /tmp/private_wheels.py --lock /tmp/uv.lock wheels /tmp/libs-wheels > /tmp/wheel-paths \
+    && pip install --no-deps $(cat /tmp/wheel-paths) \
+    && rm -f /tmp/wheel-paths \
     && pip install --no-deps . \
     && pip check \
     && python -c 'import importlib, pathlib; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path("/tmp/libs-wheels").glob("gillbates_*.whl")]' \
     && find /usr/local/lib -type d -name __pycache__ -path '*/gillbates_*' -prune -exec rm -rf {} + \
-    && rm -f /tmp/requirements.txt \
     && python -m pip uninstall -y pip \
     && rm -rf ./app
 

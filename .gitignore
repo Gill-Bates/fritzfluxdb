@@ -22,6 +22,7 @@ env/
 # Generated / local-only project files
 BUILD_INFO
 # Locally built gillbates wheels (setup.conf)
+/wheel-artifact/
 /wheels/
 .docker-build.lock
 site/
@@ -53,3 +54,12 @@ htmlcov/
 # Build-time copies of CHANGELOG.md and LICENSE made by docs-build.yml
 docs/changelog.md
 docs/license.md
+
+# Build and release artifacts: wheels, checksums, image digests and scan reports
+*.whl
+SHA256SUMS
+/digests/
+/trivy-*.json
+/trivy-*.status
+/trivy-*.log
+*.tar

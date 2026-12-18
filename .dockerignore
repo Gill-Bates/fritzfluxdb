@@ -41,6 +41,7 @@ build/
 dist/
 site/
 full_codebase*
+wheel-artifact/
 .ruff_cache/
 .docker-build.lock
 
@@ -48,6 +49,7 @@ full_codebase*
 # and docker/entrypoint.sh) --------------------------------------
 tests/
 tools/
+!tools/private_wheels.py
 docs/
 utils/
 conftest.py
