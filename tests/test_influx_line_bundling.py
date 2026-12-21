@@ -2,6 +2,7 @@
 #
 # tests/test_influx_line_bundling.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from datetime import UTC, datetime
@@ -361,10 +362,9 @@ def test_rollup_state_is_per_instance_and_declared_in_init(monkeypatch):
     monkeypatch.setenv("DB_TYPE", "questdb")
     monkeypatch.setenv("QUESTDB_HOSTNAME", "questdb.invalid")
     first, second = InfluxHandler(configparser.ConfigParser()), InfluxHandler(configparser.ConfigParser())
-    first._rollup_failures["view"] = ("reason", True)
-    first._rollup_ready_views.add("view")
-    assert second._rollup_failures == {} and second._rollup_ready_views == set()
     assert first._rollup_failure_permanent is False and first._pending_config_error is None
+    first._rollup_failure_permanent = True
+    assert second._rollup_failure_permanent is False and InfluxHandler._rollup_failure_permanent is False
 
 
 def test_unwritable_values_are_dropped_with_one_warning_per_metric(caplog, monkeypatch):
@@ -379,6 +379,7 @@ def test_unwritable_values_are_dropped_with_one_warning_per_metric(caplog, monke
         for _ in range(3):
             assert nan_point.line_protocol_field() == ""
         assert FritzMeasurement("big", 2**70).line_protocol_field() == ""
+        assert FritzMeasurement("bad\\ key", 1).line_protocol_field() == ""
     assert caplog.text.count("'cpu_temp'") == 1
     assert "non-finite float" in caplog.text
     assert "64-bit range" in caplog.text

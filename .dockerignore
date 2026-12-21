@@ -41,6 +41,7 @@ build/
 dist/
 site/
 full_codebase*
+wheel-artifact/
 .ruff_cache/
 .docker-build.lock
 
@@ -48,6 +49,7 @@ full_codebase*
 # and docker/entrypoint.sh) --------------------------------------
 tests/
 tools/
+!tools/private_wheels.py
 docs/
 utils/
 conftest.py
@@ -63,7 +65,6 @@ docker/docker-compose*.yml
 !app/fritzbox/service_definitions/homeauto_sample.xml
 **/*.md
 !README.md
-LICENSE
 setup.conf
 # BUILD_INFO is written inside the image from the build args (see the Dockerfile);
 # a stray host copy must never enter the build context.

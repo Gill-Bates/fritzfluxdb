@@ -2,18 +2,18 @@
 #
 # app/utils/measurement.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from contextlib import suppress
 from datetime import UTC, datetime
 from types import MappingProxyType
 
-from gillbates_influxdb_client import (
-    WritePrecision,
+from gillbates_influxdb_client import WritePrecision, to_epoch
+from gillbates_questdb_client import (
     escape_questdb_field_key,
     format_questdb_field,
     format_questdb_series,
-    to_epoch,
 )
 
 from app.utils.common import parse_bool
@@ -180,8 +180,8 @@ class FritzMeasurement:
         if self.value is None:
             return ""
 
-        fk = escape_questdb_field_key(self.name if field_name is None else field_name)
         try:
+            fk = escape_questdb_field_key(self.name if field_name is None else field_name)
             fv = format_questdb_field(self.value)
         except (ValueError, TypeError) as error:
             reason = "non-finite float" if isinstance(self.value, float) else str(error)

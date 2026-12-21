@@ -2,6 +2,7 @@
 #
 # tests/test_docker_contract.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Contract between the Compose files, the Dockerfile, the watchdog entrypoint and the shutdown budget."""
@@ -64,6 +65,7 @@ def test_healthchecks_are_identical_and_probe_the_daemon_pid():
     check = checks.pop()
     assert "pgrep" not in check
     assert str(PID_FILE) in check
+    assert "/tmp/fritzfluxdb.degraded" in check
     assert f"{{FRITZFLUXDB_PID_FILE:-{PID_FILE}}}" in ENTRYPOINT.read_text()
 
 
@@ -71,7 +73,9 @@ def test_healthcheck_follows_the_daemon_pid(tmp_path):
     pid_file = tmp_path / "daemon.pid"
     command = _healthcheck_test(COMPOSE_FILES[0])
     # the Compose YAML escapes `$` as `$$`
+    degraded_file = tmp_path / "degraded"
     command = command.replace("$$", "$").replace(str(PID_FILE), str(pid_file))
+    command = command.replace("/tmp/fritzfluxdb.degraded", str(degraded_file))
     command = re.search(r'"CMD-SHELL", "(.*)"\]$', command).group(1).replace('\\"', '"')
 
     def healthy() -> bool:
@@ -81,6 +85,10 @@ def test_healthcheck_follows_the_daemon_pid(tmp_path):
     daemon = subprocess.Popen(["sleep", "30"])
     try:
         pid_file.write_text(f"{daemon.pid}\n")
+        assert healthy()
+        degraded_file.write_text("{}")
+        assert not healthy()  # a degraded worker
+        degraded_file.unlink()
         assert healthy()
     finally:
         daemon.kill()

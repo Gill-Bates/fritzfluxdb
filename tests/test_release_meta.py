@@ -2,6 +2,7 @@
 #
 # tests/test_release_meta.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Build plan and metadata checks of tools/release_meta.py."""
@@ -121,7 +122,9 @@ def test_outputs_refuse_multiline_values(monkeypatch, tmp_path):
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 TRIVY_USES = re.compile(r"^\s+uses:\s*(aquasecurity/trivy-action@\S+)", re.MULTILINE)
-TRIVY_POLICY_KEYS = ("severity", "ignore-unfixed", "vuln-type", "scanners")
+TRIVY_POLICY_KEYS = ("vuln-type", "scanners")
+# Filters and scanner overrides that would make the report incomplete or the version unreviewed.
+TRIVY_FORBIDDEN_KEYS = ("severity", "ignore-unfixed", "version", "exit-code", "trivyignores")
 
 
 def trivy_image_scan(workflow: str) -> dict[str, str]:
@@ -136,6 +139,8 @@ def trivy_image_scan(workflow: str) -> dict[str, str]:
         match = re.search(rf"^\s+{key}:\s*(.+?)\s*$", step, re.MULTILINE)
         assert match, f"{workflow}: missing Trivy input {key}"
         found[key] = match.group(1).strip("'\"")
+    for key in TRIVY_FORBIDDEN_KEYS:
+        assert not re.search(rf"^\s+{key}:", step, re.MULTILINE), f"{workflow}: Trivy input {key}"
     return found
 
 
@@ -143,8 +148,6 @@ def test_trivy_image_policy_is_identical_in_release_and_rescan():
     release = trivy_image_scan("docker-build.yml")
     rescan = trivy_image_scan("security.yml")
     assert release == rescan
-    assert release["severity"] == "CRITICAL,HIGH"
-    assert release["ignore-unfixed"] == "true"
     assert release["scanners"] == "vuln"
     assert release["vuln-type"] == "os,library"
 
@@ -157,3 +160,12 @@ def test_docs_rebuild_follows_only_a_successful_tag_push_release():
     for condition in gated:
         assert "github.event.workflow_run.event == 'push'" in condition
         assert "startsWith(github.event.workflow_run.head_branch, 'v')" in condition
+
+
+def test_every_trivy_action_use_disables_the_default_ignore_file():
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        steps = re.split(r"^\s+- name: ", workflow.read_text(), flags=re.MULTILINE)
+        for step in (s for s in steps if "aquasecurity/trivy-action@" in s):
+            assert re.search(r"^\s+TRIVY_IGNOREFILE:\s*/dev/null\s*$", step, re.MULTILINE), (
+                f"{workflow.name}: a Trivy action step must set TRIVY_IGNOREFILE=/dev/null"
+            )

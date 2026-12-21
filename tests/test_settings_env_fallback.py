@@ -2,6 +2,7 @@
 #
 # tests/test_settings_env_fallback.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import configparser

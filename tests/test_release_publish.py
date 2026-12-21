@@ -2,6 +2,7 @@
 #
 # tests/test_release_publish.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Index verification, version-tag replacement and latest rules of tools/release_publish.py."""
@@ -253,3 +254,55 @@ def test_resolve_rejects_a_child_without_digest(monkeypatch):
     fake = FakeRegistry({"giiibates/fritzfluxdb:1.6.1": B}, index)
     monkeypatch.setattr(rp, "docker", fake.docker)
     assert rp.main(resolve_argv()) == 1
+
+
+def push_fake(monkeypatch, local_id, output):
+    calls = []
+
+    def fake(*args, timeout=0):
+        calls.append(args[0])
+        if args[0] == "image":
+            return local_id + "\n"
+        return output
+
+    monkeypatch.setattr(rp, "docker", fake)
+    return calls
+
+
+def push(tmp_path, expect=A):
+    out = tmp_path / "digests" / "amd64"
+    code = rp.main(
+        ["push", "--ref", "o/r:1.0-amd64", "--expect-id", expect, "--out", str(out)]
+    )
+    return code, out
+
+
+PUSHED = f"The push refers to repository [docker.io/o/r]\n1.0-amd64: digest: {B} size: 1234\n"
+
+
+def test_push_records_the_digest_reported_by_the_push(monkeypatch, tmp_path):
+    calls = push_fake(monkeypatch, A, PUSHED)
+    code, out = push(tmp_path)
+    assert code == 0
+    assert out.read_text(encoding="utf-8") == B
+    assert calls == ["image", "push"]
+
+
+@pytest.mark.parametrize(
+    "output", ["no digest line\n", PUSHED + PUSHED.splitlines()[1].replace(B, C) + "\n"]
+)
+def test_push_without_exactly_one_digest_fails(monkeypatch, tmp_path, output):
+    push_fake(monkeypatch, A, output)
+    code, out = push(tmp_path)
+    assert code == 1
+    assert not out.exists()
+
+
+def test_push_refuses_a_tag_moved_to_another_image(monkeypatch, tmp_path, capsys):
+    calls = push_fake(monkeypatch, C, PUSHED)
+    code, out = push(tmp_path, expect=A)
+    assert code == 1
+    captured = capsys.readouterr()
+    assert "expected the scanned image" in captured.out + captured.err
+    assert "push" not in calls
+    assert not out.exists()

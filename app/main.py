@@ -2,6 +2,7 @@
 #
 # app/main.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -10,7 +11,7 @@ import os
 import re
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from gillbates_shutdown_handler import install_loop_handlers
@@ -28,6 +29,7 @@ from app.utils.cli_parser import parse_command_line
 from app.utils.common import PermanentConfigError
 from app.utils.configparser import import_config
 from app.utils.log import get_logger, setup_logging
+from app.utils.supervision import WorkerSupervision
 from app.utils.version import DESCRIPTION, URL, VERSION, VERSION_DATE
 
 default_config = str(Path(__file__).with_name('fritzFlux.ini'))
@@ -46,13 +48,28 @@ def _credentials_rejected(log: logging.Logger) -> int:
     return 78
 
 
-def create_wan_watch_task(handler: FritzBoxHandler, queue: asyncio.Queue) -> asyncio.Task | None:
-    """Own task for the fast WAN poll; a producer like the handler loops, off when the interval is 0."""
+WAN_WATCH_NAME = "FritzBox WAN watch"
+
+
+def add_wan_watch_worker(supervision: WorkerSupervision, handler: FritzBoxHandler, queue: asyncio.Queue) -> bool:
+    """Supervise the fast WAN poll like a producer; off (False) when the interval is 0."""
     if handler.config.wan_watch_interval <= 0:
-        return None
-    return asyncio.create_task(handler.wan_watch_loop(queue), name="FritzBox WAN watch")
+        return False
+
+    def run() -> Awaitable[None]:
+        # A restart after a hang cancellation must not inherit the shutdown flag.
+        handler.shutting_down = False
+        return handler.wan_watch_loop(queue)
+
+    handler.wan_watch_heartbeat = supervision.add_worker(WAN_WATCH_NAME, run)
+    return True
 
 
+def _run_producer(handler, queue: asyncio.Queue) -> Awaitable[None]:
+    """Start (or restart) one producer loop with a clean shutdown flag."""
+    if hasattr(handler, "shutting_down"):
+        handler.shutting_down = False
+    return handler.task_loop(queue)
 def _log_finished_workers(log: logging.Logger, done: set[asyncio.Task], shutdown_task: asyncio.Task) -> bool:
     """Log every worker that finished and return True if there was at least one.
 
@@ -140,10 +157,12 @@ async def main_async() -> int:
     queue: asyncio.Queue = asyncio.Queue(maxsize=100_000)
     loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
+    supervision = WorkerSupervision(log)
 
     def signal_handler(signum):
         log.info(f"Received exit signal {signal.Signals(signum).name}...")
         shutdown_event.set()
+        supervision.begin_shutdown()
         # Login chains in worker threads stop at their next request, not after the whole fallback.
         fritzbox_connection.request_shutdown()
         fritzbox_lua_connection.request_shutdown()
@@ -221,43 +240,41 @@ async def main_async() -> int:
                  f"FW: {fritzbox_connection.config.fw_version}")
 
         # Split consumer (influx) from producers for ordered graceful shutdown
-        producer_tasks: list[asyncio.Task] = []
         influx_task: asyncio.Task | None = None
-
         for handler in handler_list:
-            task = asyncio.create_task(
-                handler.task_loop(queue),
-                name=f"{handler.name}.task_loop",
-            )
             if handler is influx_connection:
-                influx_task = task
+                influx_task = asyncio.create_task(
+                    handler.task_loop(queue),
+                    name=f"{handler.name}.task_loop",
+                )
+                tasks.append(influx_task)
             else:
-                producer_tasks.append(task)
-            tasks.append(task)
-        watch_task = create_wan_watch_task(fritzbox_connection, queue)
-        if watch_task is not None:
-            producer_tasks.append(watch_task)
-            tasks.append(watch_task)
-
+                handler.heartbeat = supervision.add_worker(
+                    f"{handler.name}.task_loop", lambda h=handler: _run_producer(h, queue)
+                )
+        add_wan_watch_worker(supervision, fritzbox_connection, queue)
         shutdown_task = asyncio.create_task(shutdown_event.wait(), name="shutdown.wait")
-
+        fatal_task = asyncio.create_task(supervision.permanent_failure.wait(), name="permanent-failure.wait")
+        tasks.extend([shutdown_task, fatal_task])
         done, pending = await asyncio.wait(
-            [*tasks, shutdown_task],
+            [influx_task, shutdown_task, fatal_task],
             return_when=asyncio.FIRST_COMPLETED,
         )
-
         # A worker that ended on its own is a failure, also when the shutdown signal
         # completed in the same round.
-        if _log_finished_workers(log, done, shutdown_task):
+        if _log_finished_workers(log, done - {fatal_task}, shutdown_task):
             exit_code = 1
-            if any(t.done() and not t.cancelled() and isinstance(t.exception(), PermanentConfigError) for t in done):
+            if any(
+                t.done() and not t.cancelled() and isinstance(t.exception(), PermanentConfigError)
+                for t in done - {fatal_task}
+            ):
                 exit_code = 78
-
-        if shutdown_task in done:
-            for task in producer_tasks:
-                task.cancel()
-            await asyncio.gather(*producer_tasks, return_exceptions=True)
-
+        if fatal_task in done:
+            log.error("%s", supervision.permanent_error)
+            exit_code = 78
+        if shutdown_task in done or fatal_task in done:
+            supervision.begin_shutdown()
+            await supervision.stop()
             # Nobody consumes the queue once the writer is gone, so draining it would only wait.
             if influx_task is not None and not influx_task.done():
                 try:
@@ -287,6 +304,8 @@ async def main_async() -> int:
                         exit_code = 1
         else:
             log.info("Cancelling outstanding tasks...")
+            supervision.begin_shutdown()
+            await supervision.stop()
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
@@ -295,6 +314,8 @@ async def main_async() -> int:
         exit_code = 1
         log.exception("Exception in main loop")
     finally:
+        supervision.begin_shutdown()
+        await supervision.stop()
         await _close_connections(fritzbox_connection, fritzbox_lua_connection, influx_connection)
         if exit_code == 0:
             log.info(f"Successfully shutdown {DESCRIPTION}")

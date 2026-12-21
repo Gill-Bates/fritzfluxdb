@@ -2,6 +2,7 @@
 #
 # tests/test_integration_preflight.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Startup preflight against real InfluxDB 1.x/2.x and QuestDB throwaway containers.

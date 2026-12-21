@@ -40,3 +40,20 @@ would restart the container in a loop.
 | Container state | Running; the Compose healthcheck probes the PID file, so it reports `unhealthy`. |
 | `docker stop`, `SIGTERM`, `SIGINT` | End the parked watchdog immediately with status `0`. |
 | Corrected `.env` | Not applied automatically. Restart explicitly, for example `docker compose restart fritzfluxdb`. |
+
+## In-process supervision
+
+Inside the daemon, the FRITZ!Box pollers, the log forwarder and the WAN watch run under a supervisor. A task that
+crashes or stops responding is restarted with a growing delay (1 s up to 60 s) instead of ending the container.
+The measurement writer is not restarted this way; if it ends, the daemon exits as before.
+
+| Situation | Behaviour |
+| --- | --- |
+| A task crashes once or twice | The traceback is logged, the task restarts after the delay; the daemon keeps running. |
+| 5 crashes within 5 minutes, or 3 hangs within 24 hours | The task is `degraded`: one `ERROR` line says `is degraded`, and it is retried every 5 minutes. The daemon exit status does not change. |
+| A degraded task runs stably again | One `INFO` line says `recovered`. |
+| A permanent configuration error in a task | Never retried; the daemon shuts down in order and exits with status `78`. |
+
+While a task is degraded, the daemon writes `/tmp/fritzfluxdb.degraded` and the Compose healthcheck reports
+`unhealthy`. The file is removed after recovery and on shutdown. An outage of the FRITZ!Box or the database is not
+a crash and does not mark a task degraded.

@@ -2,6 +2,7 @@
 #
 # tools/release_meta.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Resolve the release build plan and validate the build metadata.
@@ -27,7 +28,7 @@ __author__ = "Gill-Bates"
 SCRIPT = Path(__file__).resolve()
 HELP_URL = f"{REPO_URL}/blob/main/tools/{SCRIPT.name}"
 ALL_PLATFORMS = (
-    {"arch": "amd64", "runner": "ubuntu-latest", "platform": "linux/amd64"},
+    {"arch": "amd64", "runner": "ubuntu-26.04", "platform": "linux/amd64"},
     {"arch": "arm64", "runner": "ubuntu-26.04-arm", "platform": "linux/arm64"},
 )
 GIT_TIMEOUT_SECONDS = 120

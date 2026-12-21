@@ -2,6 +2,7 @@
 #
 # tests/fakebox.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Shared FRITZ!Box fixture for the native TR-064 tests.

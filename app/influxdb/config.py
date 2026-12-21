@@ -2,6 +2,7 @@
 #
 # app/influxdb/config.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import configparser
@@ -9,11 +10,11 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from ipaddress import ip_address
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
-from gillbates_questdb_client import DownsamplingProfile
 from pydantic import (
     ConfigDict,
     SecretStr,
@@ -30,6 +31,14 @@ log = get_logger()
 _QUESTDB_NAME = re.compile(r"[A-Za-z0-9_]{1,100}")
 
 
+@dataclass(frozen=True, slots=True)
+class DownsamplingProfile:
+    """Raw retention and sample interval for a fritzfluxdb profile."""
+
+    raw_retention_days: int
+    rollup_interval: str
+
+
 QUESTDB_DOWNSAMPLING_PROFILES: dict[str, DownsamplingProfile] = {
     "low": DownsamplingProfile(raw_retention_days=30, rollup_interval="1m"),
     "medium": DownsamplingProfile(raw_retention_days=7, rollup_interval="1m"),
@@ -38,7 +47,7 @@ QUESTDB_DOWNSAMPLING_PROFILES: dict[str, DownsamplingProfile] = {
 QUESTDB_DOWNSAMPLING_STATE_TABLE = "_fritzfluxdb_downsampling"
 # Version, group count and hash together fix which view holds which column; changing any
 # of them is a schema change.
-QUESTDB_DOWNSAMPLING_SCHEMA_VERSION = 1
+QUESTDB_DOWNSAMPLING_SCHEMA_VERSION = 2
 QUESTDB_ROLLUP_GROUP_COUNT = 16
 QUESTDB_ROLLUP_HASH = "crc32"
 QUESTDB_DOWNSAMPLING_DISABLED_PROFILE = "disabled"

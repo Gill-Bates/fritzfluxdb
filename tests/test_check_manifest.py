@@ -2,6 +2,7 @@
 #
 # tests/test_check_manifest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Version shape and exact-pin rules of tools/check_manifest.py."""

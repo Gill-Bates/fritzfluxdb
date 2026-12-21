@@ -18,7 +18,9 @@ python -m pip install '.[dev]'
 The shared `gillbates-*` packages are installed from tags of the private `Gill-Bates/python-libraries`
 repository, so the install needs git and read access to it. Only the job `wheels` in `ci.yml` uses the
 repository secret `RELEASE_TOKEN` for that read access (as BuildKit secret `python_libraries_token`); it
-builds the wheels once per run and architecture, and the tests and the image take those wheels.
+builds the wheels once per run and architecture from the commits recorded in `uv.lock` (`tools/private_wheels.py`) and
+exports them with the shared checker (pinned commit) and a `SHA256SUMS` list. The tests and the image verify the locked set and every hash, and install the public
+dependencies from `uv.lock` with `--require-hashes --only-binary :all:`.
 Pull requests from forks have no secret, so `wheels` and the jobs that need it are skipped. For local work on a package, install it
 editable from a checkout (`pip install -e <checkout>/packages/<name>`) after the command above.
 
@@ -152,10 +154,10 @@ a single-platform or `push=false` run builds and scans only.
 | --- | --- | --- |
 | `ci.yml` | Every branch push, pull requests to `main`, manual, and as release gate | Jobs `manifest`, `workflows` (actionlint, shellcheck), `zizmor`, `container` (Dockerfile and shell scripts), `wheels` (builds and checks the `gillbates-*` wheels once per architecture), `check (ruff)`, `check (pytest)`, and `source-scan` (Trivy secrets and misconfiguration). |
 | `docker-build.yml` | Tag `v*`, manual | The release flow above. |
-| `docs-build.yml` | Docs changes on `main` and in pull requests, manual, after a release, weekly | Jobs `build`, `security-scan` (Trivy over the frozen docs dependencies), `deploy` to GitHub Pages (from `main`, or from another branch through a manual run with the `deploy` input), and `report-failure` for the weekly run. |
-| `security.yml` | Weekly, manual | Resolves the newest stable release on Docker Hub and rescans both platform digests with Trivy. |
+| `docs-build.yml` | Docs changes on `main` and in pull requests, manual, after a release | Jobs `build`, `security-scan` (Trivy over the frozen docs dependencies), and `deploy` to GitHub Pages (from `main`, or from another branch through a manual run with the `deploy` input). |
+| `security.yml` | Manual | Resolves the newest stable release on Docker Hub and rescans both platform digests with Trivy. |
 
-`ruff` and `pytest` run as two parallel entries of the matrix job `check`. A failed weekly run
+`ruff` and `pytest` run as two parallel entries of the matrix job `check`. A failed rescan
 opens or updates one tracking issue instead of one issue per run. Every job starts with a checkout
 and then `.github/scripts/ci_job_setup.py`, which prints the runner banner and points the temporary
 directories at the job temp directory. The helper lives in the repository, so the checkout is the
@@ -171,8 +173,9 @@ wheel, deliberately unpinned, into the job temp directory to list the private ad
 | `tools/release_newest.py` | `cleanup-arch-tags`, `cleanup-dockerhub-tags`, `security.yml` | Lists Docker Hub tags, finds the newest stable version, deletes declared architecture tags (`delete --intents-dir`), and older releases (`prune`). |
 | `tools/prune_replaced.py` | `registry-snapshot`, `prune-replaced` | Records the digests the tags reach (`snapshot`) and deletes those no tag reaches any more (`prune`). |
 | `tools/trivy_report.py` | `ci.yml`, `docker-build.yml`, `docs-build.yml`, `security.yml` | Evaluates a Trivy JSON report and proves the expected scan coverage. |
-| `tools/failure_issue.py` | `security.yml`, `docs-build.yml` | Opens or updates the tracking issue of a failed run. |
-| `tools/pyproject-deps.py` | `ci.yml`, `docs-build.yml` | Prints a dependency group of `pyproject.toml` as a requirements list. |
+| `tools/failure_issue.py` | `security.yml` | Opens or updates the tracking issue of a failed run. |
+| `tools/private_wheels.py` | `docker/Dockerfile.wheels`, `ci.yml`, `docker/Dockerfile`, `docker-build.yml` | Locked requirements of the `gillbates-*` packages, expected set for the shared checker, `SHA256SUMS` seal and verification of the artifact, import check of the image. |
+| `tools/pyproject-deps.py` | `docs-build.yml` | Prints a dependency group of `pyproject.toml` as a requirements list. |
 
 Every tool prints its usage with `--help`. Workflows are checked with actionlint and zizmor; the
 exceptions of zizmor are listed with reasons in `.github/zizmor.yml`.

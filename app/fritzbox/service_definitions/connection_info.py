@@ -2,6 +2,7 @@
 #
 # app/fritzbox/service_definitions/connection_info.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from gillbates_fritzbox_client.model import FritzBoxLinkTypes

@@ -60,7 +60,7 @@ permissions:
 jobs:
   meta:
     name: Validate build metadata
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       build_date: ${{ steps.meta.outputs.build_date }}
@@ -127,7 +127,7 @@ jobs:
     name: Record registry state
     needs: meta
     if: needs.meta.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # Holds the registry credentials of the authenticated listing.
     environment: release
@@ -203,7 +203,10 @@ jobs:
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: wheels-${{ matrix.arch }}
-          path: ${{ runner.temp }}/wheels
+          path: ${{ runner.temp }}/wheel-artifact
+      # Hash list verified on the runner; only the wheels subdirectory becomes the build context.
+      - name: Verify the wheel artifact
+        run: python3 tools/private_wheels.py --lock uv.lock verify "$RUNNER_TEMP/wheel-artifact" >/dev/null
 
       # build-push-action provides the runtime token the type=gha cache needs;
       # a plain `docker buildx build` in a run step silently gets no cache.
@@ -231,21 +234,29 @@ jobs:
           cache-to: type=gha,mode=max,scope=fritzfluxdb-${{ matrix.arch }}
           # Replaces the empty `wheels` stage of the Dockerfile; the build holds no token.
           build-contexts: |
-            wheels=${{ runner.temp }}/wheels
+            wheels=${{ runner.temp }}/wheel-artifact/wheels
           build-args: |
             APP_VERSION=${{ env.VERSION }}
             VCS_REF=${{ github.sha }}
             BUILD_DATE=${{ needs.meta.outputs.build_date }}
           tags: ${{ env.IMAGE_NAME }}:${{ env.VERSION }}-${{ matrix.arch }}
 
+      # Every later check and the push refer to this ID, not to the mutable tag. The ID is the
+      # config digest (classic image store) or the manifest digest (containerd store).
+      - name: Record image ID
+        id: image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: python3 tools/release_publish.py image-id --ref "${IMAGE_NAME}:${VERSION}-${ARCH}" >> "$GITHUB_OUTPUT"
+
       - name: Smoke test image
         env:
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
           EXPECTED_SHA: ${{ github.sha }}
           EXPECTED_BUILD_DATE: ${{ needs.meta.outputs.build_date }}
-          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          IMAGE="${IMAGE_NAME}:${VERSION}-${ARCH}"
+          IMAGE="$IMAGE_ID"
 
           echo "=== CLI help via the normal start path (tini -> watchdog) ==="
           docker run --rm "${IMAGE}" python -m app.main --help
@@ -302,49 +313,58 @@ jobs:
           '
           echo "✓ All smoke tests passed for ${IMAGE}"
 
-      # The image must hold the private gillbates-* packages as stripped compiled modules only.
+      # The verified checker of the artifact checks the recorded image ID: read-only mounts, no network,
+      # the image's own Python. Exit code 1 (findings) or 2 (unusable input) fails the step.
       - name: Verify private packages ship compiled code only
         env:
-          ARCH: ${{ matrix.arch }}
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
         run: |
           set -euo pipefail
-          docker run --rm -i --entrypoint python "${IMAGE_NAME}:${VERSION}-${ARCH}" \
-            - --require-stripped tree /usr/local/lib/python3.14/site-packages < docker/check_private_packages.py
+          python3 tools/private_wheels.py --lock uv.lock expected > "$RUNNER_TEMP/expected-private.txt"
+          site=/usr/local/lib/python3.14/site-packages
+          docker run --rm --network none --entrypoint python \
+            -v "$RUNNER_TEMP/wheel-artifact/checker:/check:ro" -v "$RUNNER_TEMP/expected-private.txt:/expected.txt:ro" \
+            "$IMAGE_ID" /check/check_private_packages.py tree "$site" \
+            --expected /expected.txt --local-wheel-prefix file:///tmp/libs-wheels/
+          # Every compiled module, submodules included, must load on this platform; none found fails.
+          docker run --rm --network none --entrypoint python \
+            -v "$PWD/tools/private_wheels.py:/check/private_wheels.py:ro" \
+            "$IMAGE_ID" /check/private_wheels.py imports "$site" >/dev/null
 
+      # Complete report first: no severity, fix-state or ignore filter. The scanner version is the
+      # default of the SHA-pinned action revision (v0.70.0); the gate is derived in the next step.
       - name: Trivy vulnerability scan
         id: trivy_scan
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         with:
-          version: 'latest'
           cache: 'true'
-          image-ref: '${{ env.IMAGE_NAME }}:${{ env.VERSION }}-${{ matrix.arch }}'
+          image-ref: ${{ steps.image.outputs.image_id }}
           format: 'json'
           output: 'trivy-${{ matrix.arch }}.json'
-          exit-code: ${{ needs.meta.outputs.enforce_trivy_gate == 'true' && '1' || '0' }}
-          ignore-unfixed: true
           # Lists every package, so a clean scan still proves which targets it covered.
           list-all-pkgs: true
           # Source secrets and misconfiguration are gated in ci.yml.
           scanners: 'vuln'
           vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
           timeout: '10m'
-          trivyignores: '.trivyignore'
 
-      # The single evaluation of the report: writes the step summary and a
-      # one-line verdict that the release notes reuse verbatim. A report that is
-      # unreadable or lacks the OS and Python package results fails the step
-      # (exit 2) instead of passing as "0 findings"; findings never fail it here.
-      # Skipped when the scan itself never ran (e.g. an earlier step failed):
-      # reporting "report missing" then buries the real failure under a second one.
+      # The verdict derives from the complete report: fixable CRITICAL/HIGH block, unexpired
+      # .trivyignore entries apply, and the summary shows fixable and unfixed counts. An
+      # unreadable or incomplete report fails (exit 2); a publishing run always enforces.
+      # Skipped when the scan itself never ran, so the real failure is not buried.
       - name: Evaluate Trivy report
         if: always() && steps.trivy_scan.conclusion != 'skipped'
         env:
           ARCH: ${{ matrix.arch }}
+          ENFORCE: ${{ needs.meta.outputs.enforce_trivy_gate }}
         run: |
           set -euo pipefail
           python3 tools/trivy_report.py status "trivy-${ARCH}.json" \
             --expect-class os-pkgs --expect-class lang-pkgs \
+            --ignorefile .trivyignore --fail-on-findings "$ENFORCE" \
             --verdict-file "trivy-${ARCH}.status" \
             --summary-title "Trivy (${ARCH})" --list 20 >> "$GITHUB_STEP_SUMMARY"
 
@@ -396,21 +416,15 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # The tag must still name the scanned image ID, else the step fails before the push. The
+      # digest comes from the push output (exactly one), not from a later lookup by tag, so the
+      # manifest job builds the index from digests, never from tags.
       - name: Push image
         if: env.RELEASE == 'true'
         env:
           ARCH: ${{ matrix.arch }}
-        run: docker push "${IMAGE_NAME}:${VERSION}-${ARCH}"
-
-      # The arch tag is mutable in the registry - any later push can move it.
-      # The digest resolved right after this push names exactly the image
-      # that passed the checks above, so the manifest job builds the index
-      # from digests, never from tags.
-      - name: Record image digest
-        if: env.RELEASE == 'true'
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: python3 tools/release_publish.py digest --ref "${IMAGE_NAME}:${VERSION}-${ARCH}" --out "digests/${ARCH}"
+          IMAGE_ID: ${{ steps.image.outputs.image_id }}
+        run: python3 tools/release_publish.py push --ref "${IMAGE_NAME}:${VERSION}-${ARCH}" --expect-id "$IMAGE_ID" --out "digests/${ARCH}"
 
       - name: Log out of registry
         if: always() && env.RELEASE == 'true'
@@ -436,7 +450,7 @@ jobs:
       needs.build.result == 'success' &&
       needs.lint-test.result == 'success' &&
       needs.meta.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Holds the registry credentials of the version and latest tag writes.
     environment: release
@@ -517,7 +531,7 @@ jobs:
   attest:
     name: Attest image index
     needs: [meta, create-manifest]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # Holds the registry credentials the attestation push needs.
     environment: release
@@ -579,7 +593,7 @@ jobs:
     name: Remove architecture fragment tags
     needs: [meta, build, create-manifest]
     if: ${{ always() && needs.meta.outputs.release == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     # Holds the delete-capable registry credentials.
     environment: release
@@ -636,7 +650,7 @@ jobs:
       needs.attest.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
       needs.create-manifest.outputs.latest_published == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Deletion is verified with polling loops, so cap the total runtime.
     timeout-minutes: 30
     # Holds the delete-capable registry credentials.
@@ -676,7 +690,7 @@ jobs:
       needs.attest.result == 'success' &&
       needs.cleanup-arch-tags.result == 'success' &&
       needs.cleanup-dockerhub-tags.result != 'failure'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     # Creates the release, so it references the protected environment.
     environment: release
@@ -725,7 +739,7 @@ jobs:
       !cancelled() &&
       needs.meta.outputs.release == 'true' &&
       needs.create-manifest.result == 'success' && needs.create-release.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     # Holds the delete-capable registry credentials.
     environment: release

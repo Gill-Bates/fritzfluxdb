@@ -1,3 +1,15 @@
+## [v2.1.0] - 2026-12-21
+- ``New`` The FRITZ!Box pollers, the log forwarder and the WAN watch are restarted automatically with a growing delay when they crash or stop responding, instead of ending the container.
+- ``New`` A background task that keeps failing is reported as degraded (one `ERROR` line) and retried every 5 minutes; the Compose healthcheck shows `unhealthy` while a task is degraded. Copy the new `healthcheck` line from the Compose examples into your own file.
+- ``Changed`` QuestDB downsampling creates new version-2 rollup views (`..._gNN_v2`) from the raw rows still available. Existing version-1 views keep their name and history but are not adopted; re-import the dashboards in `utils/grafana/questdb_dashboards/` and drop the old views manually when you no longer need them.
+- ``Changed`` The raw-data retention (TTL) of downsampled tables is managed by a shared engine that records its TTLs in `_fritzfluxdb_retention`. An existing raw TTL it cannot match to its record is kept, so set a longer raw window explicitly in QuestDB.
+- ``Changed`` A rollup view that cannot be created is logged at `ERROR`, and a size rejection stops retries until the next start.
+- ``Fix`` The startup banner shows the notice for a newer release again; it was silently missing.
+- ``Fix`` A measurement whose field name cannot be written as QuestDB line protocol is dropped with a warning instead of failing the write.
+
+<details markdown="1">
+<summary>Previous versions...</summary>
+
 ## [v2.0.1] - 2026-12-17
 
 - ``Changed`` A single timeout or dropped connection on a FRITZ!Box request is no longer logged as an error. After 3 consecutive failures of a service a rate-limited warning is logged, and its recovery is logged once.
@@ -7,9 +19,6 @@
 - ``Fix`` An InfluxDB write answered with a success status other than `204` (for example a proxy page) is no longer counted as stored; the measurements stay buffered and are sent again.
 - ``Fix`` InfluxDB: measurements whose field names differ only in control characters are written as separate lines instead of overwriting each other.
 - ``Security`` An unexpected session ID in a FRITZ!Box login response is no longer written to the log, and an invalid or excessive login block time reported by the box can no longer stall logins indefinitely (waits are capped at one hour).
-
-<details markdown="1">
-<summary>Previous versions...</summary>
 
 ## [v2.0.0] - 2026-11-17
 

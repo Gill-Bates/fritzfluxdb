@@ -2,6 +2,7 @@
 #
 # tests/test_tr064_lifecycle.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Session lifecycle: generation, controlled close, lazy SCPD loading, secrets, concurrency."""

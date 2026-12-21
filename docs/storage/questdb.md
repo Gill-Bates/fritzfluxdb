@@ -18,7 +18,7 @@ Once the FRITZ!Box serial is known, fritzfluxdb writes two tables per FRITZ!Box:
 `fritzbox_<serial>_events` for router log and call entries. `<serial>` is the serial with every
 character other than `A-Za-z0-9_` replaced by `_`. `QUESTDB_MEASUREMENT_NAME` names the tables
 `<name>_metrics` and `<name>_events` only while no serial is available. The rollup views are named
-`fritzbox_<serial>_metrics_rollup_<interval>_gNN_v1`.
+`fritzbox_<serial>_metrics_rollup_<interval>_gNN_v2`.
 
 fritzfluxdb never touches tables with other names. Tables from earlier builds stay in the database; drop them and their rollup views manually when no longer needed.
 
@@ -138,35 +138,33 @@ and applies their TTL server-side.
 
 QuestDB's `/exec` endpoint accepts GET only (POST answers 405), so every statement travels in the
 URL. To keep it short regardless of how many metrics exist, the rollup is split into up to 16 views
-per box table and interval, named `<table>_rollup_<interval>_gNN_v1` (`<table>` is the metrics table), for example
-`fritzbox_50E63634FEA8_metrics_rollup_1m_g04_v1`. Each gauge or counter column belongs to the group
+per box table and interval, named `<table>_rollup_<interval>_gNN_v2` (`<table>` is the metrics table), for example
+`fritzbox_50E63634FEA8_metrics_rollup_1m_g04_v2`. Each gauge or counter column belongs to the group
 `crc32(column name) % 16`; the assignment never changes, so new metrics do not move existing ones.
 Groups without a column get no view. A gauge keeps `_sum` and `_count` (the dashboards compute the
 average), a counter keeps `_last`. A statement is about 0.5 to 1.1 kB today (67 gauge and counter columns in 16 groups). One above
 8,000 bytes is not sent and is logged as an error with the view name.
 
-The views are created independently: if one fails, the others are still created, and each failure is
-logged once at ERROR (repeats at DEBUG). The raw TTL is shortened only after every view is valid and has all expected columns; a view that
-lacks a column (for example a metric added later) is reported once and counts as not ready, and a
-raw TTL shortened earlier is not extended again. A size rejection (413, 414, 431) of one view is not
-resent until the next start, while the other views are still retried.
+The tool attempts each missing group view. The shared retention engine sets view
+TTLs and applies the shorter raw TTL after every group has caught up with the
+base table. An incomplete group view keeps the raw TTL in force while the tool
+waits for the schema to match. A size rejection stops retries until the next start.
+
 The dashboards read each metric from its group view and merge panels that mix groups on the time
 column. Retention (TTL) applies to every group view.
 Every gauge and counter column is in its group view even when no dashboard reads it. State, text
 and event columns are not rolled up.
 
 !!! info "Schema contract"
-    The group count (16), the hash (CRC32 of the column name) and the schema version (`_v1`) are a
+    The group count (16), the hash (CRC32 of the column name) and the schema version (`_v2`) are a
     fixed contract (`app/influxdb/config.py`, pinned by a test). Columns are never re-hashed within a
     schema version. The 8,000-byte limit counts the whole request target (`/exec?query=...`). An oversized
     group is rejected with an error instead of split, because splitting would change which view
     holds a column. Today the largest group leaves more than 6 kB of reserve.
 
-Partial setups are tracked per group: fritzfluxdb logs `QuestDB rollup groups ready: x of y`, retries
-only the missing groups and publishes the downsampling status and the shorter raw TTL only when all
-groups are ready. At every start the columns of each existing group view are compared with the
-expected metrics; a missing one is reported once per view and keeps that group not ready until
-the view is rebuilt.
+Upgrading creates the version 2 group views and keeps the previous versions under
+their existing names. The new views fill from the raw rows still available in
+QuestDB. Existing rollup-only history remains in the previous views.
 
 **Cost of the group views** (QuestDB 10.2.0 in Docker, 24 h at 1-minute resolution, 67 real
 gauge and counter columns, one box): create and initial refresh about 4.7 s, refresh delay after an
@@ -178,7 +176,7 @@ each view repeats the dimension columns.
     `CREATE ... IF NOT EXISTS` never changes an existing view. A column that is added to the base
     table after its group view was created is missing there, so dashboards show no rollup data for
     that metric (raw data is unaffected). Drop that group view and restart fritzfluxdb to rebuild it
-    from the base table: `DROP MATERIALIZED VIEW "<table>_rollup_<interval>_gNN_v1";`. fritzfluxdb
+    from the base table: `DROP MATERIALIZED VIEW "<table>_rollup_<interval>_gNN_v2";`. fritzfluxdb
     detects this at start and logs the view, group and missing columns. History before the rebuild
     is restored only as far as the raw table still holds it (raw retention).
 
@@ -215,11 +213,10 @@ established, no active status is published and the previous state remains in eff
 
 ### TTL ownership
 
-A raw TTL that fritzfluxdb did not set is treated as administrator-owned and is never overwritten.
-The profile's raw window is then not applied, and the existing TTL is published as the effective raw
-history instead. A TTL that fritzfluxdb set itself is recorded as managed in the status table and is
-adjusted when the profile changes, which is what allows an existing installation to reduce its raw
-storage.
+The engine records managed TTLs in `_fritzfluxdb_retention`. An existing TTL is
+kept unless the engine can match its value and table ID to its ledger. This includes
+TTLs set before the engine change. The dashboard status reports the TTL read back
+from QuestDB. Set a longer existing raw window explicitly in QuestDB.
 
 !!! warning "Disabling downsampling does not restore the previous raw window"
     Clearing `QUESTDB_DOWNSAMPLING` keeps existing rollup views and the raw TTL that the previous

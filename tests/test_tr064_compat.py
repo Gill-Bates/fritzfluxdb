@@ -2,6 +2,7 @@
 #
 # tests/test_tr064_compat.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Native client against the values fritzconnection 1.15.1 returned (R4/R7, A.9).

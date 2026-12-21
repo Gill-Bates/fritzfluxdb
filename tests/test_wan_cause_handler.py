@@ -2,6 +2,7 @@
 #
 # tests/test_wan_cause_handler.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -24,7 +25,8 @@ from app.influxdb.handler import (
     questdb_expected_columns,
     questdb_metric_class,
 )
-from app.main import create_wan_watch_task
+from app.main import WAN_WATCH_NAME, add_wan_watch_worker
+from app.utils.supervision import WorkerSupervision
 
 NIGHT = datetime(2026, 11, 16, 2, 0, 0, tzinfo=UTC)
 NEAR_WINDOW = datetime(2026, 11, 16, 3, 59, 30, tzinfo=UTC)
@@ -376,13 +378,28 @@ def test_main_adds_the_task_only_when_enabled():
         queue = asyncio.Queue()
         off = FritzBoxHandler(FritzBoxConfig(_ini(wan_watch_interval=0)))
         on = FritzBoxHandler(FritzBoxConfig(_ini(wan_watch_interval=5)))
-        assert create_wan_watch_task(off, queue) is None
-        task = create_wan_watch_task(on, queue)
-        assert task is not None
-        assert task.get_name() == "FritzBox WAN watch"
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+        supervision = WorkerSupervision(logging.getLogger("test"))
+        assert add_wan_watch_worker(supervision, off, queue) is False
+        assert supervision.supervisor.snapshot() == {}
+        assert add_wan_watch_worker(supervision, on, queue) is True
+        assert list(supervision.supervisor.snapshot()) == [WAN_WATCH_NAME]
+        supervision.begin_shutdown()
+        await supervision.stop()
+    asyncio.run(scenario())
 
+
+def test_the_wan_watch_keeps_its_own_heartbeat_next_to_the_task_loop():
+
+    async def scenario():
+        handler = FritzBoxHandler(FritzBoxConfig(_ini(wan_watch_interval=5)))
+        supervision = WorkerSupervision(logging.getLogger("test"))
+        handler.heartbeat = supervision.add_worker("task_loop", lambda: asyncio.sleep(60))
+        task_loop_heartbeat = handler.heartbeat
+        assert add_wan_watch_worker(supervision, handler, asyncio.Queue()) is True
+        assert handler.heartbeat is task_loop_heartbeat
+        assert handler.wan_watch_heartbeat is not task_loop_heartbeat
+        supervision.begin_shutdown()
+        await supervision.stop()
     asyncio.run(scenario())
 
 

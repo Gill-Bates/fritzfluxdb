@@ -2,6 +2,7 @@
 #
 # tools/check_manifest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Check the release version shape and exact dependency pins in pyproject.toml."""

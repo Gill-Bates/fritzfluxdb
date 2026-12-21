@@ -2,6 +2,7 @@
 #
 # tests/test_questdb_dashboard_generator.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import json
@@ -226,11 +227,13 @@ def test_multi_group_queries_merge_on_time_and_single_group_queries_do_not():
     assert dashboards.routed_source("sendrate", "metric_source") in single
 
 
-def test_generated_dashboards_use_schema_version_1_only():
-    for path in sorted(QUESTDB_DIR.glob("*.json")):
-        text = path.read_text(encoding="utf-8").lower()
-        assert "legacy" not in text and "_v2" not in text, path.name
-        assert "schema_version = 2" not in text, path.name
+def test_downsampling_dashboards_route_only_to_the_new_schema():
+    for name in ("01_fritzbox_system_dashboard.json", "04_fritzbox_home_automation_dashboard.json"):
+        text = (QUESTDB_DIR / name).read_text(encoding="utf-8").lower()
+        assert "schema_version = 2" in text
+        assert "_v2" in text and "_v1" not in text
+
+
 def test_home_automation_queries_identify_devices_by_id():
     sql = json.dumps(load_dashboard(QUESTDB_DIR, "04_fritzbox_home_automation_dashboard.json"))
     assert "PARTITION BY box, id" in sql

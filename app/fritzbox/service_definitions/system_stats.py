@@ -2,6 +2,7 @@
 #
 # app/fritzbox/service_definitions/system_stats.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from app.fritzbox.service_definitions import lua_services

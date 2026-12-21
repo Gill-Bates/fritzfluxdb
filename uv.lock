@@ -62,14 +62,16 @@ wheels = [
 
 [[package]]
 name = "fritzfluxdb"
-version = "2.0.1"
+version = "2.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "gillbates-fritzbox-client" },
+    { name = "gillbates-github-release-checker" },
     { name = "gillbates-influxdb-client" },
     { name = "gillbates-logging" },
     { name = "gillbates-questdb-client" },
     { name = "gillbates-shutdown-handler" },
+    { name = "gillbates-watchdog" },
     { name = "httpx2" },
     { name = "pydantic" },
     { name = "xmltodict" },
@@ -90,11 +92,13 @@ docs = [
 
 [package.metadata]
 requires-dist = [
-    { name = "gillbates-fritzbox-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Ffritzbox-client&rev=gillbates-fritzbox-client-v0.3.3" },
-    { name = "gillbates-influxdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Finfluxdb-client&rev=gillbates-influxdb-client-v0.15.1" },
-    { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.14.2" },
-    { name = "gillbates-questdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.17.1" },
-    { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.14.1" },
+    { name = "gillbates-fritzbox-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Ffritzbox-client&rev=gillbates-fritzbox-client-v0.5.0" },
+    { name = "gillbates-github-release-checker", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.3.0" },
+    { name = "gillbates-influxdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Finfluxdb-client&rev=gillbates-influxdb-client-v0.17.0" },
+    { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.0" },
+    { name = "gillbates-questdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.0" },
+    { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.15.1" },
+    { name = "gillbates-watchdog", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fwatchdog&rev=gillbates-watchdog-v0.1.0" },
     { name = "httpx2", specifier = "==2.18.1" },
     { name = "packaging", marker = "extra == 'dev'", specifier = "==26.4" },
     { name = "pydantic", specifier = "==2.14.4" },
@@ -110,8 +114,8 @@ provides-extras = ["dev", "docs"]
 
 [[package]]
 name = "gillbates-fritzbox-client"
-version = "0.3.3"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Ffritzbox-client&rev=gillbates-fritzbox-client-v0.3.3#d7e4578e9559e5e9c0d14c3aa7ebd2011d6e339e" }
+version = "0.5.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Ffritzbox-client&rev=gillbates-fritzbox-client-v0.5.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 dependencies = [
     { name = "defusedxml" },
     { name = "httpx2" },
@@ -119,30 +123,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "gillbates-github-release-checker"
+version = "0.3.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.3.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
+
+[[package]]
 name = "gillbates-influxdb-client"
-version = "0.15.1"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Finfluxdb-client&rev=gillbates-influxdb-client-v0.15.1#598d064f6decbe54ed4de9924411dc8ec63d2a81" }
+version = "0.17.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Finfluxdb-client&rev=gillbates-influxdb-client-v0.17.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 dependencies = [
     { name = "httpx2" },
 ]
 
 [[package]]
 name = "gillbates-logging"
-version = "0.14.2"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.14.2#598d064f6decbe54ed4de9924411dc8ec63d2a81" }
+version = "0.17.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 
 [[package]]
 name = "gillbates-questdb-client"
-version = "0.17.1"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.17.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
+version = "0.21.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 dependencies = [
     { name = "httpx2" },
 ]
 
 [[package]]
 name = "gillbates-shutdown-handler"
-version = "0.14.1"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.14.1#b0fdcf23589208a41d4090e92ffc7cd143877963" }
+version = "0.15.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.15.1#f4aa6cf3d6728d1c653eb32811fd264cd47c397a" }
+
+[[package]]
+name = "gillbates-watchdog"
+version = "0.1.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fwatchdog&rev=gillbates-watchdog-v0.1.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 
 [[package]]
 name = "h11"

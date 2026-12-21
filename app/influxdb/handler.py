@@ -2,12 +2,11 @@
 #
 # app/influxdb/handler.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
 import hashlib
-import logging
-import re
 import time
 import zlib
 from collections.abc import Awaitable, Callable
@@ -38,11 +37,16 @@ from gillbates_influxdb_client import (
 from gillbates_influxdb_client import InfluxDBConfig as InfluxClientConfig
 from gillbates_questdb_client import (
     AsyncQuestDBClient,
-    DownsamplingProfile,
     QuestDBConfig,
     QuestDBConfigError,
     QuestDBError,
     QuestDBWriteError,
+    RetentionEngine,
+    RetentionPolicy,
+    RetentionResult,
+    RetentionStatus,
+    Rollup,
+    RollupView,
     compact_ident,
     db_ttl_days,
     format_exception,
@@ -58,6 +62,7 @@ from app.influxdb.config import (
     QUESTDB_DOWNSAMPLING_SCHEMA_VERSION,
     QUESTDB_DOWNSAMPLING_STATE_TABLE,
     QUESTDB_ROLLUP_GROUP_COUNT,
+    DownsamplingProfile,
     InfluxDBConfig,
 )
 from app.utils.common import PermanentConfigError
@@ -68,6 +73,7 @@ from app.utils.measurement import (
     warn_unwritable,
 )
 from app.utils.settings import reveal
+from app.utils.supervision import no_heartbeat
 
 QUESTDB_MINIMUM_MAJOR_VERSION = 10
 # Final flush at shutdown; part of the shutdown budget checked in tests/test_docker_contract.py.
@@ -425,41 +431,57 @@ def questdb_raw_retention_days(profile: DownsamplingProfile, total_retention_day
     return profile.raw_retention_days
 
 
+class DashboardRollup(Rollup):
+    """Keep the group's versioned name addressable by the published Grafana dashboards."""
+
+    def plan(self, columns=None) -> list[RollupView]:
+        """Render a compact, single view for this dashboard group."""
+        view = self.prefix
+        table = quote_ident(self.table)
+        projection = [compact_ident(self.timestamp), *(quote_ident(column) for column in self.dimensions or ())]
+        for alias, function, column in self.aggregates:
+            projection.append(f"{function}({compact_ident(column)}) AS {compact_ident(alias)}")
+        ddl = (
+            f"CREATE MATERIALIZED VIEW IF NOT EXISTS {quote_ident(view)} WITH BASE {table} "
+            f"REFRESH IMMEDIATE AS (SELECT {', '.join(projection)} FROM {table} "
+            f"SAMPLE BY {self.interval} ALIGN TO CALENDAR) PARTITION BY DAY"
+        )
+        return [RollupView(view, ddl)]
+
+
+def _group_rollup(
+        table_name: str,
+        profile: DownsamplingProfile,
+        group: int,
+        columns: dict[str, str]) -> Rollup:
+    members = questdb_rollup_groups(columns).get(group)
+    if not members:
+        raise ValueError(f"QuestDB rollup group {group} has no explicitly classified metric")
+
+    aggregates = []
+    for name, column_type in members.items():
+        functions = ("sum", "count") if questdb_metric_class(name, column_type) is QuestDBMetricClass.GAUGE else ("last",)
+        aggregates.extend((f"{name}_{fn}", fn, name) for fn in functions)
+    return DashboardRollup(
+        table_name,
+        profile.rollup_interval,
+        dimensions=tuple(name for name in _QUESTDB_ROLLUP_DIMENSIONS if name in columns),
+        aggregates=tuple(aggregates),
+        name_prefix=questdb_rollup_view_name(table_name, profile, group),
+    )
+
+
 def questdb_rollup_ddl(
         table_name: str,
         profile: DownsamplingProfile,
         retention_days: int,
         group: int,
         columns: dict[str, str] | None = None) -> str:
+    """Render the declared view for diagnostics and deployment validation."""
     expected = questdb_expected_columns() if columns is None else columns
-    members = questdb_rollup_groups(expected).get(group)
-    if not members:
-        raise ValueError(f"QuestDB rollup group {group} has no explicitly classified metric")
-
-    projections = ["timestamp"]
-    projections.extend(quote_ident(name) for name in _QUESTDB_ROLLUP_DIMENSIONS if name in expected)
-    alias = compact_ident
-    for name, column_type in members.items():
-        column = compact_ident(name)
-        if questdb_metric_class(name, column_type) is QuestDBMetricClass.GAUGE:
-            # The dashboards read gauges as sum / count only; min, max and last are left out so
-            # the statement, which travels in a GET URL, stays small.
-            projections.append(f"sum({column}) AS {alias(f'{name}_sum')}")
-            projections.append(f"count({column}) AS {alias(f'{name}_count')}")
-        else:
-            projections.append(f"last({column}) AS {alias(f'{name}_last')}")
-
-    view_name = questdb_rollup_view_name(table_name, profile, group)
-    select_list = ", ".join(projections)
-    ttl_clause = f" TTL {int(retention_days)} DAYS" if retention_days > 0 else ""
-    # Single line without indentation: the statement is sent in the URL, every byte counts.
-    return (
-        f"CREATE MATERIALIZED VIEW IF NOT EXISTS {quote_ident(view_name)} "
-        f"WITH BASE {quote_ident(table_name)} REFRESH IMMEDIATE AS ("
-        f"SELECT {select_list} FROM {quote_ident(table_name)} "
-        f"SAMPLE BY {profile.rollup_interval} ALIGN TO CALENDAR"
-        f") PARTITION BY DAY{ttl_clause};"
-    )
+    view = _group_rollup(table_name, profile, group, expected).plan()[0]
+    ttl = f" TTL {retention_days} DAYS" if retention_days else ""
+    return f"{view.ddl}{ttl};"
 
 
 class InfluxHandler:
@@ -523,10 +545,8 @@ class InfluxHandler:
         self._questdb_downsampling_retry_task: asyncio.Task | None = None
         self._pending_config_error = None
         # Failure reason and permanence per rollup view.
-        self._rollup_failures: dict[str, tuple[str, bool]] = {}
-        self._rollup_ready_views: set[str] = set()
+        self._retention_reason = ""
         # Missing expected columns per existing rollup view, kept to report each view once.
-        self._rollup_incomplete: dict[str, tuple[str, ...]] = {}
         self._rollup_failure_permanent = False
 
     def append_measurement(self, measurement: FritzMeasurement) -> None:
@@ -606,18 +626,21 @@ class InfluxHandler:
             raise DatabaseConfigError(f"{self.name}: invalid connection settings: {exc}") from exc
         return AsyncInfluxDBClient(client_config, retry=NO_RETRY)
 
+    def _questdb_connection_config(self) -> QuestDBConfig:
+        return QuestDBConfig(
+            host=self.config.hostname,
+            port=self.config.port,
+            https=self.config.tls_enabled,
+            username=self.config.username,
+            password=reveal(self.config.password),
+            verify_certificate=self.config.verify_tls,
+            timeout=self.connection_timeout_v2,
+        )
+
     def _new_questdb_client(self) -> AsyncQuestDBClient:
         """Client for /exec and ILP writes."""
         return AsyncQuestDBClient(
-            QuestDBConfig(
-                host=self.config.hostname,
-                port=self.config.port,
-                https=self.config.tls_enabled,
-                username=self.config.username,
-                password=reveal(self.config.password),
-                verify_certificate=self.config.verify_tls,
-                timeout=self.connection_timeout_v2,
-            ),
+            self._questdb_connection_config(),
             minimum_major=QUESTDB_MINIMUM_MAJOR_VERSION,
             user_agent=self.user_agent,
         )
@@ -776,40 +799,83 @@ class InfluxHandler:
 
         return await self._set_questdb_table_ttl(events_table, self.config.data_retention_days)
 
-    async def _finalize_questdb_downsampling(
-            self,
-            profile_name: str,
-            profile: DownsamplingProfile) -> bool:
-        table_name = self._questdb_metrics_table
-        raw_retention_days = questdb_raw_retention_days(profile, self.config.data_retention_days)
-        log.info(
-            "QuestDB downsampling profile: %s (raw %s day(s), rollup %s / %s day(s))",
-            profile_name,
-            raw_retention_days,
-            profile.rollup_interval,
-            self.config.data_retention_days,
-        )
-        if not await self._ensure_questdb_downsampling(profile):
-            return False
+    def _run_retention(self, policy: RetentionPolicy, loop: asyncio.AbstractEventLoop) -> RetentionResult:
+        def execute(query: str) -> list[list]:
+            return asyncio.run_coroutine_threadsafe(self._questdb_exec(query), loop).result()
 
-        # The raw TTL is applied and verified before the status is published, so Grafana never
-        # reads a raw window that QuestDB does not actually enforce.
-        applied = await self._apply_questdb_raw_ttl(
-            table_name,
-            raw_retention_days,
-            previously_managed=await self._questdb_raw_ttl_is_managed()
-        )
-        if applied is None:
-            return False
-        effective_raw_days, raw_ttl_managed = applied
+        table = quote_literal(policy.table)
+        rows = execute(f"SELECT view_name FROM materialized_views() WHERE base_table_name = {table}")
+        existing = {str(row[0]) for row in rows}
+        failures: list[tuple[str, bool]] = []
+        unavailable: list[str] = []
+        for rollup in policy.rollups:
+            view = rollup.plan()[0]
+            if view.name not in existing:
+                try:
+                    execute(view.ddl)
+                except (QuestDBError, httpx2.HTTPError) as exc:
+                    failures.append((f"{view.name}: {format_exception(exc)}", is_permanent_failure(exc)))
+                continue
+            columns = execute(f'SELECT "column" FROM table_columns({quote_literal(view.name)})')
+            missing = rollup.expected_columns({}) - {str(row[0]) for row in columns}
+            if missing:
+                unavailable.append(f"{view.name} lacks expected columns: {', '.join(sorted(missing))}")
+        if failures:
+            return RetentionResult(
+                RetentionStatus.FAILED, reason="; ".join(reason for reason, _ in failures),
+                permanent=all(permanent for _, permanent in failures),
+            )
+        if unavailable:
+            return RetentionResult(RetentionStatus.PENDING, reason="; ".join(unavailable))
+        return RetentionEngine(execute, state_table="_fritzfluxdb_retention", catch_up_polls=1).run(policy)
 
+    async def _finalize_questdb_downsampling(self, profile_name: str, profile: DownsamplingProfile) -> bool:
+        table = self._questdb_metrics_table
+        columns = questdb_expected_columns()
+        rollups = tuple(_group_rollup(table, profile, group, columns) for group in questdb_rollup_groups(columns))
+        if not rollups:
+            log.error("QuestDB has no classified metrics to downsample")
+            return False
+        effective_ttl = await self._read_questdb_table_ttl(table)
+        if effective_ttl is None or (effective_days := db_ttl_days(*effective_ttl)) is None:
+            return False
+        view_days = self.config.data_retention_days
+        policy = RetentionPolicy(
+            table, rollups=rollups, raw_days=questdb_raw_retention_days(profile, view_days),
+            full_days=effective_days, view_days=view_days,
+        )
+        task = asyncio.create_task(asyncio.to_thread(self._run_retention, policy, asyncio.get_running_loop()))
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+        self._rollup_failure_permanent = result.permanent
+        self._retention_reason = result.reason
+        if result.status is not RetentionStatus.ACTIVE:
+            message = "QuestDB downsampling of '%s' is %s: %s"
+            if result.status is RetentionStatus.FAILED:
+                log.error(message, table, result.status.value, result.reason)
+            else:
+                log.info(message, table, result.status.value, result.reason)
+            return False
+        effective_ttl = await self._read_questdb_table_ttl(table)
+        if effective_ttl is None or (effective_days := db_ttl_days(*effective_ttl)) is None:
+            return False
+        table_id = await self._questdb_table_id()
+        ledger = await self._questdb_exec(
+            'SELECT ttl_days, table_id FROM "_fritzfluxdb_retention" '
+            f'WHERE table_name = {quote_literal(table)} AND object = {quote_literal(table)} '
+            'LATEST ON timestamp PARTITION BY object'
+        )
+        managed = table_id is not None and bool(ledger) and ledger[0][:2] == [effective_days, table_id]
         return await self._set_questdb_downsampling_state(
             enabled=True,
             profile_name=profile_name,
-            raw_retention_days=effective_raw_days,
-            raw_ttl_managed=raw_ttl_managed,
+            raw_retention_days=effective_days,
+            raw_ttl_managed=managed,
             rollup_interval=profile.rollup_interval,
-            rollup_view=questdb_rollup_view_prefix(table_name, profile)
+            rollup_view=questdb_rollup_view_prefix(table, profile),
         )
 
     def _schedule_questdb_downsampling_retry(self) -> None:
@@ -852,7 +918,7 @@ class InfluxHandler:
                     log.error(
                         "QuestDB downsampling provisioning failed permanently (%s); retries stopped, "
                         "raw TTL remains unchanged. Fix the cause and restart.",
-                        self._rollup_failure_reason,
+                        self._retention_reason,
                     )
                     return
             log.error(
@@ -861,163 +927,6 @@ class InfluxHandler:
             )
         finally:
             self._questdb_downsampling_retry_task = None
-
-    @property
-    def _rollup_failure_reason(self) -> str:
-        return "; ".join(sorted({reason for reason, _ in self._rollup_failures.values()}))
-
-    async def _ensure_questdb_downsampling(self, profile: DownsamplingProfile) -> bool:
-        """Provision every rollup group view; one failing view does not block the others."""
-        table_name = self._questdb_metrics_table
-        groups = questdb_rollup_groups()
-        if not groups:
-            log.error("QuestDB rollup has no explicitly classified metric; downsampling is not provisioned")
-            return False
-        ready = self._rollup_ready_views
-        for group in groups:
-            view_name = questdb_rollup_view_name(table_name, profile, group)
-            if view_name in ready:
-                continue  # already created, valid and checked: only missing groups are retried
-            failure = self._rollup_failures.get(view_name)
-            if failure and failure[1]:
-                continue  # permanent failure: resending the identical statement cannot succeed
-            if await self._ensure_questdb_rollup_view(table_name, profile, group):
-                ready.add(view_name)
-        pending = [
-            name for name in (questdb_rollup_view_name(table_name, profile, g) for g in groups)
-            if name not in ready
-        ]
-        self._rollup_failure_permanent = bool(pending) and all(
-            self._rollup_failures.get(name, ("", False))[1] for name in pending
-        )
-        log.info("QuestDB rollup groups ready: %s of %s", len(ready), len(groups))
-        return len(ready) == len(groups)
-
-    async def _ensure_questdb_rollup_view(
-            self,
-            table_name: str,
-            profile: DownsamplingProfile,
-            group: int) -> bool:
-        view_name = questdb_rollup_view_name(table_name, profile, group)
-        try:
-            await self._questdb_exec(
-                questdb_rollup_ddl(table_name, profile, self.config.data_retention_days, group)
-            )
-            status = await self._questdb_exec(
-                "SELECT view_name, base_table_name, view_status, "
-                "refresh_base_table_txn, base_table_txn FROM materialized_views() "
-                f"WHERE view_name = {quote_literal(view_name)};"
-            )
-        except DatabaseConfigError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - optional provisioning must not stop raw ingestion
-            reason = format_exception(exc)
-            # The retry loop repeats this every interval: report a repeating failure once at ERROR.
-            previous = self._rollup_failures.get(view_name)
-            level = logging.DEBUG if previous and previous[0] == reason else logging.ERROR
-            self._rollup_failures[view_name] = (reason, is_permanent_failure(exc))
-            log.log(level, "Unable to provision QuestDB rollup view '%s' (CREATE MATERIALIZED VIEW): %s",
-                    view_name, reason)
-            return False
-        self._rollup_failures.pop(view_name, None)
-
-        rows = status
-        if not rows:
-            log.warning("QuestDB rollup view '%s' is not visible yet; raw TTL is unchanged", view_name)
-            return False
-
-        actual_view, actual_base, view_status, refresh_txn, base_txn = rows[0][:5]
-        refresh_complete = (
-            str(actual_view) == view_name
-            and str(actual_base) == table_name
-            and str(view_status).lower() == "valid"
-            and isinstance(refresh_txn, int)
-            and isinstance(base_txn, int)
-            and refresh_txn >= base_txn
-        )
-        if not refresh_complete:
-            # A view that is still building is the normal state after (re-)creation.
-            level = logging.INFO if str(view_status).lower() == "refreshing" else logging.WARNING
-            log.log(
-                level,
-                "QuestDB rollup view '%s' is not fully refreshed (status=%s, refresh txn=%s, base txn=%s); "
-                "raw TTL is unchanged",
-                view_name, view_status, refresh_txn, base_txn,
-            )
-            return False
-
-        if not await self._view_columns_complete(table_name, view_name, group):
-            return False
-
-        if not await self._set_questdb_table_ttl(
-                view_name,
-                self.config.data_retention_days,
-                materialized_view=True):
-            return False
-        log.debug("QuestDB rollup view '%s' is valid and current", view_name)
-        return True
-
-    async def _view_columns_complete(self, table_name: str, view_name: str, group: int) -> bool:
-        """False when an existing group view lacks expected columns; never drops or alters it.
-
-        An incomplete view is not ready, so the raw TTL is not shortened and no status is
-        published. A raw TTL that was shortened earlier is deliberately not extended: that
-        could not restore expired rows and would grow storage without notice.
-        """
-        expected = questdb_rollup_view_columns(questdb_rollup_groups()[group])
-        try:
-            result = await self._questdb_exec(
-                f"SELECT \"column\" FROM table_columns({quote_literal(view_name)});")
-        except DatabaseConfigError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - unverified columns keep the group not ready
-            log.warning("Unable to compare columns of QuestDB rollup view '%s': %s; raw TTL is unchanged",
-                        view_name, format_exception(exc))
-            return False
-        present = {row[0] for row in result}
-        missing = tuple(sorted(set(expected) - present))
-        if not missing:
-            self._rollup_incomplete.pop(view_name, None)
-            return True
-        repeated = self._rollup_incomplete.get(view_name) == missing
-        self._rollup_incomplete[view_name] = missing
-        if repeated:
-            log.debug("QuestDB rollup view '%s' still lacks columns %s", view_name, ", ".join(missing))
-            return False
-        horizon = await self._raw_history_horizon(table_name, missing)
-        log.error(
-            "QuestDB rollup view '%s' (table '%s', group %02d) lacks columns %s, so the group is not ready: "
-            "the raw retention is not shortened any further and a raw TTL shortened earlier is not extended "
-            "automatically (disk risk). %s Every further day without a rebuild moves this limit forward. "
-            "Fix: DROP MATERIALIZED VIEW \"%s\"; then restart fritzfluxdb; the view is rebuilt from the "
-            "remaining raw data.",
-            view_name, table_name, group, ", ".join(missing), horizon, view_name,
-        )
-        return False
-
-    async def _raw_history_horizon(self, table_name: str, missing: tuple[str, ...]) -> str:
-        """Describe how far back the affected metrics can still be rebuilt from raw data."""
-        parts = []
-        try:
-            existing = await self._read_questdb_table_ttl(table_name)
-            days = db_ttl_days(*existing) if existing and existing[0] else None
-            if days:
-                parts.append(f"The raw TTL is {days} day(s), so history of these metrics older than "
-                             f"now minus {days} day(s) is no longer recoverable.")
-            else:
-                parts.append("The raw table has no TTL (or an unknown unit).")
-            for column in sorted({re.sub(r"_(sum|count|last)$", "", name) for name in missing})[:5]:
-                result = await self._questdb_exec(
-                    f"SELECT min(timestamp) FROM {quote_ident(table_name)} "
-                    f"WHERE {quote_ident(column)} IS NOT NULL;")
-                rows = result
-                if rows and rows[0] and rows[0][0]:
-                    parts.append(f"Oldest raw value of '{column}': {rows[0][0]}; older history is not recoverable.")
-        except DatabaseConfigError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the horizon is advisory; the missing columns are reported anyway
-            parts.append(f"The raw data horizon could not be read ({format_exception(exc)}).")
-        return " ".join(parts)
 
     async def _read_questdb_downsampling_state(self) -> list | None:
         """Latest status row for this measurement, or None when it is unavailable.
@@ -1170,61 +1079,6 @@ class InfluxHandler:
         if existing is None:
             log.warning("QuestDB table '%s' not found; data retention is not applied", table_name)
         return existing
-
-    async def _apply_questdb_raw_ttl(
-            self,
-            table_name: str,
-            requested_days: int,
-            *,
-            previously_managed: bool) -> tuple[int, bool] | None:
-        """Resolve the raw TTL for a downsampling profile.
-
-        Returns the verified (effective_raw_days, managed) pair, or None when the raw TTL
-        could not be established — the caller then publishes no status at all. A TTL that
-        fritzfluxdb did not set belongs to the administrator and is kept, so the effective
-        value is published instead of the profile's requested one.
-        """
-        existing = await self._read_questdb_table_ttl(table_name)
-        if existing is None:
-            return None
-
-        ttl_value, ttl_unit = existing
-        existing_days = db_ttl_days(ttl_value, ttl_unit)
-        if ttl_value and existing_days == int(requested_days):
-            return int(requested_days), previously_managed
-
-        if ttl_value and not previously_managed:
-            if existing_days is None:
-                log.warning(
-                    "QuestDB table '%s' keeps its administrator TTL of %s %s; raw history is "
-                    "reported as unavailable because the unit cannot be expressed in days",
-                    table_name, ttl_value, ttl_unit,
-                )
-                return 0, False
-            log.warning(
-                "QuestDB table '%s' keeps its administrator TTL of %s day(s) instead of the "
-                "profile's %s day(s); change it in QuestDB to reduce raw storage",
-                table_name, existing_days, requested_days,
-            )
-            return existing_days, False
-
-        if ttl_value:
-            log.info(
-                "Replacing the fritzfluxdb-managed TTL of QuestDB table '%s' (%s %s) with %s day(s)",
-                table_name, ttl_value, ttl_unit, requested_days,
-            )
-        if not await self._alter_questdb_table_ttl(table_name, requested_days):
-            return None
-
-        verified = await self._read_questdb_table_ttl(table_name)
-        if verified is None or db_ttl_days(*verified) != int(requested_days):
-            log.warning(
-                "QuestDB raw TTL of '%s' is not %s day(s) after the change; "
-                "no downsampling status is published",
-                table_name, requested_days,
-            )
-            return None
-        return int(requested_days), True
 
     async def _set_questdb_table_ttl(
             self,
@@ -1798,6 +1652,8 @@ class InfluxLogAndConfigWriter:
         self.config = config
         self.log_queue = log_queue
         self.init_successful = True
+        # Replaced by main with the supervisor's liveness callback; a no-op without supervision.
+        self.heartbeat: Callable[[], None] = no_heartbeat
 
     def format_log_record(self, log_record):
         if not isinstance(log_record, LogRecord):
@@ -1823,6 +1679,7 @@ class InfluxLogAndConfigWriter:
         last_config_write = 0.0
 
         while True:
+            self.heartbeat()
             now = time.monotonic()
             if now - last_config_write >= config_write_interval:
                 last_config_write = now
@@ -1834,7 +1691,7 @@ class InfluxLogAndConfigWriter:
                     data_type=str,
                     timestamp_precision=WritePrecision.S,
                 ))
-
+                self.heartbeat()
             await self._forward_pending(output_queue, max_log_records_per_tick)
             await asyncio.sleep(1)
 

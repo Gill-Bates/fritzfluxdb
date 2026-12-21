@@ -2,6 +2,7 @@
 #
 # tests/test_wan_e2e.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WAN watcher end to end: native TR-064 client -> WanWatcher -> real WanInterruptionTracker."""

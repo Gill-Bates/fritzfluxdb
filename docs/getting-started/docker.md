@@ -80,7 +80,7 @@ The bundled QuestDB image is pulled as `latest`; fritzFluxDB requires QuestDB 10
 
 The bundled QuestDB publishes no host ports because its HTTP/SQL interface is unauthenticated by
 default; to reach its web console from the Docker host, add `ports: ["127.0.0.1:9000:9000"]`.
-The healthcheck probes the daemon's PID, which the watchdog writes to `/tmp/fritzfluxdb.pid`.
+The healthcheck probes the daemon's PID, which the watchdog writes to `/tmp/fritzfluxdb.pid`, and reports `unhealthy` while a background task is degraded (marker `/tmp/fritzfluxdb.degraded`).
 
 !!! warning "Plaintext credentials"
     The QuestDB bundle allows credentials over HTTP only on its private Compose network. InfluxDB

@@ -2,6 +2,7 @@
 #
 # tests/test_tr064_e2e.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Handler leg of the simulated end-to-end path.

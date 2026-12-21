@@ -2,6 +2,7 @@
 #
 # tests/questdb_fake.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Database endpoints behind httpx2 mock transports, so tests exercise the real package clients."""

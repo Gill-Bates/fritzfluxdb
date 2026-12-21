@@ -2,6 +2,7 @@
 #
 # tests/test_questdb_admin.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -39,7 +40,7 @@ def daemon(tmp_path, monkeypatch):
 class FakeAdmin:
     def __init__(self, *, boxes=None, views=None, partitions=None, state=False, fail_on=None):
         self.boxes = boxes or ["fritzbox_AA1_metrics"]
-        self.views = views or {"fritzbox_AA1_metrics": [("fritzbox_AA1_metrics_rollup_1m_g00_v1", "valid", 4, 4)]}
+        self.views = views or {"fritzbox_AA1_metrics": [("fritzbox_AA1_metrics_rollup_1m_g00_v2", "valid", 4, 4)]}
         self.partition_rows = partitions or [("DAY", "2026-01-01", 10), ("DAY", "2026-01-02", 20)]
         self.state = state
         self.fail_on = fail_on
@@ -156,7 +157,7 @@ def test_inventory_excludes_materialized_views_from_box_tables():
     admin = inventory_admin(
         [
             ["fritzbox_AA1_metrics", False, "DAY", 10],
-            ["fritzbox_AA1_metrics_rollup_1m_g00_v1", True, "DAY", 11],
+            ["fritzbox_AA1_metrics_rollup_1m_g00_v2", True, "DAY", 11],
             ["unrelated", False, "DAY", 12],
             ["fritzbox_other_view", False, "NONE", 13],
             STATE,
@@ -190,20 +191,20 @@ def test_inventory_groups_metrics_events_and_rollups_per_box_without_mixing_boxe
         ["fritzbox_AA1_events", False, "DAY", 11],
         ["fritzbox_AA1_B_metrics", False, "DAY", 12],
         ["fritzbox_AA1_B_events", False, "DAY", 13],
-        ["fritzbox_AA1_metrics_rollup_1m_g00_v1", True, "DAY", 14],
-        ["fritzbox_AA1_B_metrics_rollup_1m_g00_v1", True, "DAY", 15],
+        ["fritzbox_AA1_metrics_rollup_1m_g00_v2", True, "DAY", 14],
+        ["fritzbox_AA1_B_metrics_rollup_1m_g00_v2", True, "DAY", 15],
         STATE,
     ]
     views = [
-        ["fritzbox_AA1_metrics_rollup_1m_g00_v1", "fritzbox_AA1_metrics", "valid", 1, 1],
-        ["fritzbox_AA1_B_metrics_rollup_1m_g00_v1", "fritzbox_AA1_B_metrics", "valid", 2, 2],
+        ["fritzbox_AA1_metrics_rollup_1m_g00_v2", "fritzbox_AA1_metrics", "valid", 1, 1],
+        ["fritzbox_AA1_B_metrics_rollup_1m_g00_v2", "fritzbox_AA1_B_metrics", "valid", 2, 2],
     ]
     # Even a status row for an events table must not make it a managed box table.
     state = [["fritzbox_AA1_metrics", 10], ["fritzbox_AA1_B_metrics", 12], ["fritzbox_AA1_events", 11]]
     boxes, by_base = asyncio.run(inventory_admin(boxes_rows, state, views).inventory())
     assert boxes == ["fritzbox_AA1_B_metrics", "fritzbox_AA1_metrics"]
-    assert [v[0] for v in by_base["fritzbox_AA1_metrics"]] == ["fritzbox_AA1_metrics_rollup_1m_g00_v1"]
-    assert [v[0] for v in by_base["fritzbox_AA1_B_metrics"]] == ["fritzbox_AA1_B_metrics_rollup_1m_g00_v1"]
+    assert [v[0] for v in by_base["fritzbox_AA1_metrics"]] == ["fritzbox_AA1_metrics_rollup_1m_g00_v2"]
+    assert [v[0] for v in by_base["fritzbox_AA1_B_metrics"]] == ["fritzbox_AA1_B_metrics_rollup_1m_g00_v2"]
 
 
 def test_box_table_pattern_accepts_only_metrics_tables():
@@ -212,7 +213,7 @@ def test_box_table_pattern_accepts_only_metrics_tables():
     assert questdb_admin._BOX_TABLE.fullmatch("fritzbox_metrics")
     for name in (
         "fritzbox_50E63634FEA8", "fritzbox_50E63634FEA8_events", "fritzbox_50E63634FEA8_metrics_events",
-        "fritzbox_50E63634FEA8_metrics_rollup_1m_g00_v1", "other_50E63634FEA8_metrics",
+        "fritzbox_50E63634FEA8_metrics_rollup_1m_g00_v2", "other_50E63634FEA8_metrics",
     ):
         assert not questdb_admin._BOX_TABLE.fullmatch(name), name
 
@@ -261,23 +262,23 @@ def test_drop_box_is_preview_by_default_and_records_disabled_state_on_apply(caps
 
     invoke(admin, "drop-box", "fritzbox_AA1_metrics", "--apply")
     assert "FROM tables()" in admin.queries[0]
-    assert admin.queries[1] == 'DROP MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v1";'
+    assert admin.queries[1] == 'DROP MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v2";'
     assert admin.queries[2] == 'DROP TABLE "fritzbox_AA1_metrics";'
     assert "'fritzbox_AA1_metrics', 'disabled'" in admin.queries[-1]
 
 
 def test_drop_box_reports_the_partial_state_when_the_second_view_drop_fails():
     views = {"fritzbox_AA1_metrics": [
-        ("fritzbox_AA1_metrics_rollup_1m_g00_v1", "valid", 4, 4),
-        ("fritzbox_AA1_metrics_rollup_1h_g00_v1", "valid", 4, 4),
+        ("fritzbox_AA1_metrics_rollup_1m_g00_v2", "valid", 4, 4),
+        ("fritzbox_AA1_metrics_rollup_1h_g00_v2", "valid", 4, 4),
     ]}
-    admin = FakeAdmin(views=views, fail_on='"fritzbox_AA1_metrics_rollup_1h_g00_v1"')
+    admin = FakeAdmin(views=views, fail_on='"fritzbox_AA1_metrics_rollup_1h_g00_v2"')
     with pytest.raises(AdminError) as error:
         invoke(admin, "drop-box", "fritzbox_AA1_metrics", "--apply")
 
     message = str(error.value)
-    assert "Completed before the failure: DROP MATERIALIZED VIEW fritzbox_AA1_metrics_rollup_1m_g00_v1" in message
-    assert "Not executed: DROP MATERIALIZED VIEW fritzbox_AA1_metrics_rollup_1h_g00_v1; DROP TABLE fritzbox_AA1_metrics" in message
+    assert "Completed before the failure: DROP MATERIALIZED VIEW fritzbox_AA1_metrics_rollup_1m_g00_v2" in message
+    assert "Not executed: DROP MATERIALIZED VIEW fritzbox_AA1_metrics_rollup_1h_g00_v2; DROP TABLE fritzbox_AA1_metrics" in message
     assert "not atomic" in message
     assert not any(query.startswith("DROP TABLE") for query in admin.queries)
 
@@ -301,7 +302,7 @@ def test_drop_partitions_reports_dropped_and_remaining_partitions_on_failure():
         invoke(admin, "drop-partitions", "fritzbox_AA1_metrics", "--from", "2026-01-01", "--to", "2026-01-03", "--apply")
 
     message = str(error.value)
-    assert "Completed before the failure: DROP PARTITION 2026-01-01; REFRESH fritzbox_AA1_metrics_rollup_1m_g00_v1" in message
+    assert "Completed before the failure: DROP PARTITION 2026-01-01; REFRESH fritzbox_AA1_metrics_rollup_1m_g00_v2" in message
     assert "Not executed: DROP PARTITION 2026-01-02" in message
 
 
@@ -351,7 +352,7 @@ def test_drop_partitions_only_selects_whole_days_and_refreshes_rollup(capsys):
     invoke(admin, "drop-partitions", "fritzbox_AA1_metrics", "--from", "2026-01-01", "--to", "2026-01-02", "--apply")
     assert admin.queries == [
         'ALTER TABLE "fritzbox_AA1_metrics" DROP PARTITION LIST \'2026-01-01\';',
-        'REFRESH MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v1" FULL;',
+        'REFRESH MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v2" FULL;',
     ]
 
 
@@ -371,7 +372,7 @@ def test_manual_range_refresh_targets_discovered_view():
     invoke(admin, "refresh", "fritzbox_AA1_metrics", "--from", "2026-01-01", "--to", "2026-01-03", "--apply")
     assert admin.queries == [
         (
-            'REFRESH MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v1" '
+            'REFRESH MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v2" '
             "RANGE FROM '2026-01-01T00:00:00Z' TO '2026-01-03T00:00:00Z';"
         )
     ]
@@ -384,7 +385,7 @@ def test_drop_all_only_drops_discovered_project_tables_and_state():
     invoke(admin, "drop-all", "--apply")
     assert admin.queries == [
         "SELECT table_name FROM tables() WHERE table_name = '_fritzfluxdb_downsampling';",
-        'DROP MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v1";',
+        'DROP MATERIALIZED VIEW "fritzbox_AA1_metrics_rollup_1m_g00_v2";',
         'DROP TABLE "fritzbox_AA1_metrics";',
         'DROP TABLE "_fritzfluxdb_downsampling";',
     ]
@@ -440,13 +441,13 @@ def test_every_rollup_view_name_matches_the_cli_naming_rules():
             assert questdb_admin._ROLLUP_VIEW.fullmatch(view)
             assert view.startswith("fritzbox_AA1_metrics_rollup_")
         # A view without a group is not a managed object.
-        assert not questdb_admin._ROLLUP_VIEW.fullmatch(f"fritzbox_AA1_metrics_rollup_{profile.rollup_interval}_v1")
+        assert not questdb_admin._ROLLUP_VIEW.fullmatch(f"fritzbox_AA1_metrics_rollup_{profile.rollup_interval}_v2")
 
 
 def test_drop_box_aborts_when_a_table_was_recreated_after_the_preview():
     admin = FakeAdmin()
-    admin.confirmed_ids = {"fritzbox_AA1_metrics": 10, "fritzbox_AA1_metrics_rollup_1m_g00_v1": 11}
-    admin.ids_now = {"fritzbox_AA1_metrics": 99, "fritzbox_AA1_metrics_rollup_1m_g00_v1": 11}
+    admin.confirmed_ids = {"fritzbox_AA1_metrics": 10, "fritzbox_AA1_metrics_rollup_1m_g00_v2": 11}
+    admin.ids_now = {"fritzbox_AA1_metrics": 99, "fritzbox_AA1_metrics_rollup_1m_g00_v2": 11}
     with pytest.raises(AdminError, match="changed after the preview"):
         invoke(admin, "drop-box", "fritzbox_AA1_metrics", "--apply")
     assert not any(sql.startswith("DROP") for sql in admin.queries)
@@ -454,7 +455,7 @@ def test_drop_box_aborts_when_a_table_was_recreated_after_the_preview():
 
 def test_drop_box_proceeds_when_ids_are_unchanged_after_the_preview():
     admin = FakeAdmin()
-    admin.confirmed_ids = admin.ids_now = {"fritzbox_AA1_metrics": 10, "fritzbox_AA1_metrics_rollup_1m_g00_v1": 11}
+    admin.confirmed_ids = admin.ids_now = {"fritzbox_AA1_metrics": 10, "fritzbox_AA1_metrics_rollup_1m_g00_v2": 11}
     invoke(admin, "drop-box", "fritzbox_AA1_metrics", "--apply")
     assert any(sql.startswith("DROP TABLE") for sql in admin.queries)
 

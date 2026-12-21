@@ -2,10 +2,12 @@
 #
 # tools/release_publish.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Assemble, verify and publish the multi-arch release index on Docker Hub.
-`digest` records a pushed image digest, `assemble` builds and checks the index from
+`image-id` records the local image ID, `push` pushes that image and records the digest
+the push reports, `assemble` builds and checks the index from
 digests, `publish` writes it to the version tag (a rebuild replaces the previous index)
 and reads it back, and `latest` moves latest from the verified digest when the version
 is the newest stable release; `resolve` reads a published version back into its index
@@ -39,20 +41,24 @@ HELP_URL = f"{REPO_URL}/blob/main/tools/{SCRIPT.name}"
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 ARCH_RE = re.compile(r"^[a-z0-9]+$")
 DOCKER_TIMEOUT_SECONDS = 300
+PUSH_TIMEOUT_SECONDS = 1800
+# Local ID: config digest with the classic image store, manifest or index digest with containerd.
+IMAGE_ID_RE = DIGEST_RE
+PUSH_DIGEST_RE = re.compile(r"^\S+: digest: (sha256:[0-9a-f]{64}) size: \d+\s*$", re.MULTILINE)
 
 
 class NotFoundError(ToolError):
     """The registry reports that a reference does not exist."""
 
 
-def docker(*args: str) -> str:
+def docker(*args: str, timeout: int = DOCKER_TIMEOUT_SECONDS) -> str:
     """Run docker and return stdout; a failure is a ToolError with docker's message."""
     try:
         result = subprocess.run(
             ["docker", *args],
             capture_output=True,
             text=True,
-            timeout=DOCKER_TIMEOUT_SECONDS,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -166,12 +172,40 @@ def run_resolve(args: argparse.Namespace) -> dict[str, str]:
     }
 
 
-def run_digest(args: argparse.Namespace) -> dict[str, str]:
-    digest = image_digest(args.ref)
+def local_image_id(ref: str) -> str:
+    """Return the ID the local daemon reports for a reference."""
+    image_id = docker("image", "inspect", "--format", "{{.Id}}", ref).strip()
+    if not IMAGE_ID_RE.match(image_id):
+        raise ToolError(f"unexpected image ID for {ref}: '{image_id}'")
+    return image_id
+
+
+def push_digest(output: str) -> str:
+    """Return the one digest a docker push reports; none or several is an error."""
+    found = PUSH_DIGEST_RE.findall(output)
+    if len(found) != 1:
+        raise ToolError(f"push reported {len(found)} digests, expected exactly one")
+    return found[0]
+
+
+def run_image_id(args: argparse.Namespace) -> dict[str, str]:
+    image_id = local_image_id(args.ref)
+    log("info", f"{args.ref} -> {image_id}")
+    return {"image_id": image_id}
+
+
+def run_push(args: argparse.Namespace) -> dict[str, str]:
+    """Push the scanned image and record the digest of this push, not a tag lookup."""
+    if not IMAGE_ID_RE.match(args.expect_id):
+        raise ToolError(f"'{args.expect_id}' is not an image ID")
+    current = local_image_id(args.ref)
+    if current != args.expect_id:
+        raise ToolError(f"{args.ref} is {current}, expected the scanned image {args.expect_id}")
+    digest = push_digest(docker("push", args.ref, timeout=PUSH_TIMEOUT_SECONDS))
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(digest, encoding="utf-8")
-    log("info", f"{args.ref} -> {digest}")
+    log("info", f"Pushed {args.ref} (image {current}) -> {digest}")
     return {}
 
 
@@ -258,11 +292,14 @@ def build_parser() -> argparse.ArgumentParser:
         description=(__doc__ or "").strip().splitlines()[0]
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    digest = sub.add_parser(
-        "digest", help="Write the registry digest of REF to a file."
+    image_id = sub.add_parser("image-id", help="Print the local image ID of REF.")
+    image_id.add_argument("--ref", required=True)
+    push = sub.add_parser(
+        "push", help="Push REF if it still names the scanned image; record the push digest."
     )
-    digest.add_argument("--ref", required=True)
-    digest.add_argument("--out", required=True)
+    push.add_argument("--ref", required=True)
+    push.add_argument("--expect-id", required=True)
+    push.add_argument("--out", required=True)
     assemble = sub.add_parser("assemble", help="Build and check the index (dry run).")
     assemble.add_argument("--image", required=True)
     assemble.add_argument("--digests-dir", required=True)
@@ -291,7 +328,8 @@ def main(argv: list[str] | None = None) -> int:
     print_header(SCRIPT, (__doc__ or "").strip().splitlines()[0], __author__, HELP_URL)
     args = build_parser().parse_args(argv)
     handlers = {
-        "digest": run_digest,
+        "image-id": run_image_id,
+        "push": run_push,
         "assemble": run_assemble,
         "publish": run_publish,
         "latest": run_latest,

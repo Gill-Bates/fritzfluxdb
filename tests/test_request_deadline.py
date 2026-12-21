@@ -2,6 +2,7 @@
 #
 # tests/test_request_deadline.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """The overall per-request deadline of the TR-064 client and the Lua handler (CR-01 / B9)."""

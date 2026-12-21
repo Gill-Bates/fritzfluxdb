@@ -13,8 +13,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fritzfluxdb"
-version = "2.0.1"
-description = "Tiny daemon fetching FritzBox data into InfluxDB"
+version = "2.1.0"
+description = "Lightweight daemon that collects metrics from your FRITZ!Box and pushes them into InfluxDB or QuestDB."
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 license = "MPL-2.0"
@@ -25,11 +25,13 @@ urls = { Homepage = "https://github.com/Gill-Bates/fritzfluxdb" }
 # The gillbates-* packages come from tags of the private python-libraries repository, so
 # installing them needs git and read access (no credentials belong in this file).
 dependencies = [
-    "gillbates-fritzbox-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-fritzbox-client-v0.3.3#subdirectory=packages/fritzbox-client",
-    "gillbates-influxdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-influxdb-client-v0.15.1#subdirectory=packages/influxdb-client", # subdirectory=packages/influxdb-client
-    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.14.2#subdirectory=packages/logging", # subdirectory=packages/logging
-    "gillbates-questdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-questdb-client-v0.17.1#subdirectory=packages/questdb-client", # subdirectory=packages/questdb-client
-    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.14.1#subdirectory=packages/shutdown-handler", # subdirectory=packages/shutdown-handler
+    "gillbates-fritzbox-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-fritzbox-client-v0.5.0#subdirectory=packages/fritzbox-client",
+    "gillbates-github-release-checker @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-github-release-checker-v0.3.0#subdirectory=packages/github-release-checker",
+    "gillbates-influxdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-influxdb-client-v0.17.0#subdirectory=packages/influxdb-client", # subdirectory=packages/influxdb-client
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.0#subdirectory=packages/logging", # subdirectory=packages/logging
+    "gillbates-questdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-questdb-client-v0.21.0#subdirectory=packages/questdb-client", # subdirectory=packages/questdb-client
+    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.15.1#subdirectory=packages/shutdown-handler", # subdirectory=packages/shutdown-handler
+    "gillbates-watchdog @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-watchdog-v0.1.0#subdirectory=packages/watchdog", # subdirectory=packages/watchdog
     "httpx2==2.18.1",
     "pydantic==2.14.4",
     "xmltodict==1.1.1",

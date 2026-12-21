@@ -4,6 +4,12 @@
 # accepts (queue: max, see docker-build.yml). Only that one syntax message is
 # ignored, and only for this workflow; drop the entry once the pinned actionlint
 # knows the key.
+# actionlint 1.7.12 predates the GA Ubuntu 26.04 runner labels; remove these entries once the
+# pinned release knows them.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
 paths:
   "**/docker-build.yml":
     ignore:

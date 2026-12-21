@@ -2,6 +2,7 @@
 #
 # tests/test_wan_connection_resolution.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Default-route selection and recovery from unavailable WAN metadata."""

@@ -2,6 +2,7 @@
 #
 # tests/test_preflight.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Startup preflight: rejected credentials and missing targets end the daemon with EX_CONFIG (78)."""
@@ -14,6 +15,7 @@ from unittest.mock import Mock
 
 import httpx2
 import pytest
+from gillbates_watchdog import SupervisionPolicy
 
 from app import main as app_main
 from app.fritzbox.config import FritzBoxConfig
@@ -21,6 +23,7 @@ from app.fritzbox.handler import FritzBoxHandler
 from app.influxdb.handler import DatabaseConfigError, InfluxHandler
 from app.utils.cli_parser import parse_command_line
 from app.utils.measurement import FritzMeasurement
+from app.utils.supervision import WorkerSupervision
 from tests.fakebox import (
     FakeFritzBox,
     attach_to_handler,
@@ -345,7 +348,7 @@ def test_shutdown_request_aborts_the_login_chain_before_the_next_document(monkey
 class _Closable:
     def __init__(self, *args, **kwargs):
         self.config = SimpleNamespace(parser_error=False, hostname="h")
-        self.name = "fake"
+        self.name = f"fake-{id(self)}"  # unique: each supervised worker needs its own name
         self.init_successful = False
         self.auth_failed = False
         self.access_disabled = False
@@ -381,7 +384,7 @@ class _FakeBox(_Closable):
 def _running_init(self, *args, **kwargs):
     self.config = SimpleNamespace(parser_error=False, hostname="h", fw_version="7.50", serial_number=None,
                                   box_tag="t", model="m", link_type="l", wan_watch_interval=0)
-    self.name = "fake"
+    self.name = f"fake-{id(self)}"  # unique: each supervised worker needs its own name
     self.init_successful = True
     self.auth_failed = False
     self.access_disabled = False
@@ -1002,19 +1005,48 @@ def test_tr064_debug_log_names_the_action_parameters_but_not_their_values(monkey
 def test_main_exits_78_when_a_producer_ends_with_a_permanent_error(run_main, monkeypatch):
     from app.utils.common import PermanentConfigError
 
+    starts = []
     async def rejected(self, queue):
+        starts.append(1)
         raise PermanentConfigError("rejected")
-
     async def idle(self, queue):
         await asyncio.sleep(60)
-
+    async def drained(self, queue):
+        pass
     monkeypatch.setattr(_FakeBox, "task_loop", rejected, raising=False)
     monkeypatch.setattr(_FakeDb, "task_loop", idle, raising=False)
     monkeypatch.setattr(_Closable, "task_loop", idle, raising=False)
+    monkeypatch.setattr(_Closable, "drain", drained, raising=False)
     monkeypatch.setattr(_FakeBox, "init_successful", True, raising=False)
     assert run_main(running=True) == 78
+    assert starts == [1]  # a permanent error is never retried
 
 
+def test_main_restarts_a_crashed_producer_in_process(run_main, monkeypatch):
+    import signal
+    starts = []
+    async def crash_once(self, queue):
+        starts.append(1)
+        if len(starts) == 1:
+            raise RuntimeError("boom")
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(60)
+    async def idle(self, queue):
+        await asyncio.sleep(60)
+    async def drained(self, queue):
+        pass
+    monkeypatch.setattr(_FakeBox, "task_loop", crash_once, raising=False)
+    monkeypatch.setattr(_FakeDb, "task_loop", idle, raising=False)
+    monkeypatch.setattr(_Closable, "task_loop", idle, raising=False)
+    monkeypatch.setattr(_Closable, "drain", drained, raising=False)
+    monkeypatch.setattr(_FakeBox, "init_successful", True, raising=False)
+    # Zero backoff keeps the restart inside the test's time budget.
+    monkeypatch.setattr(
+        app_main, "WorkerSupervision",
+        lambda log: WorkerSupervision(log, policy=SupervisionPolicy(backoff_initial=0.0, backoff_max=0.0, jitter=0.0)),
+    )
+    assert run_main(running=True) == 0
+    assert starts == [1, 1]
 def test_main_exits_78_when_the_writer_dies_during_the_shutdown_drain(run_main, monkeypatch):
     import signal
     import time

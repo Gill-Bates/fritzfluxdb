@@ -2,6 +2,7 @@
 #
 # tests/test_wan_connection.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WAN outage messages follow the FRITZ!Box status, not backend write errors."""

@@ -2,6 +2,7 @@
 #
 # tests/wanbox.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """WAN scenario box for the watcher tests: a ``FakeFritzBox`` whose answers follow mutable state.

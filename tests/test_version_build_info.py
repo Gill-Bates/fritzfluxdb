@@ -2,6 +2,7 @@
 #
 # tests/test_version_build_info.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 from pathlib import Path
@@ -71,13 +72,32 @@ def test_project_version_uses_app_home_for_container_layout(tmp_path, monkeypatc
     assert version.read_project_version() == "4.3.2"
 
 
-def test_startup_banner_uses_project_version(capsys, monkeypatch):
-    monkeypatch.setattr("gillbates_logging.banner.version_notice", lambda *_, **__: None)
+def test_startup_banner_shows_tagline_version_build_date_and_copyright(capsys, monkeypatch):
+    from gillbates_github_release_checker import ReleaseState, ReleaseStatus
+    monkeypatch.setattr(
+        "gillbates_github_release_checker.release_status",
+        lambda running, repo, **_: ReleaseStatus(ReleaseState.CURRENT, repo, running, running),
+    )
+    monkeypatch.setattr(version, "GIT_SHA", "bf62099abcdef")
+    monkeypatch.setattr(version, "VERSION_DATE", "2026-12-21")
     print_banner()
+    lines = [line.strip() for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines[-3:] == [
+        "Lightweight metrics collector for your FRITZ!Box",
+        f"v{version.VERSION} (bf62099) | built 2026-12-21",
+        f"(C) 2026 {version.AUTHOR} - {version.URL}",
+    ]
 
-    assert f"v{version.read_project_version()}" in capsys.readouterr().out
 
+def test_startup_banner_prints_the_notice_for_a_newer_release(capsys, monkeypatch):
+    from gillbates_github_release_checker import ReleaseState, ReleaseStatus
 
+    def newer(running, repo, **_):
+        return ReleaseStatus(ReleaseState.NEWER, repo, running, "2.0.0")
+
+    monkeypatch.setattr("gillbates_github_release_checker.release_status", newer)
+    print_banner()
+    assert "A new version is available" in capsys.readouterr().out
 def test_oversized_build_info_is_ignored(tmp_path):
     path = tmp_path / "BUILD_INFO"
     path.write_text("GIT_SHA=x\n" + "#" * version._MAX_BUILD_INFO_BYTES, encoding="utf-8")

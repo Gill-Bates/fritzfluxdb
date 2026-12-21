@@ -39,7 +39,7 @@ jobs:
   # and fail the run early; parallel on purpose, a PR gate has no irreversible step.
   manifest:
     name: pyproject.toml is the only manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
 
     steps:
@@ -80,7 +80,7 @@ jobs:
         run: python3 tools/check_manifest.py
   workflows:
     name: Workflow lint (actionlint + shellcheck)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
 
     steps:
@@ -119,7 +119,7 @@ jobs:
 
   zizmor:
     name: Workflow security lint (zizmor)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Checkout repository
@@ -147,7 +147,7 @@ jobs:
         run: '"$RUNNER_TEMP/zizmor/bin/zizmor" --no-progress --format=github .github/workflows'
   container:
     name: Dockerfile + shell scripts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
 
     steps:
@@ -183,7 +183,8 @@ jobs:
   # family of docker/Dockerfile, and checked for compiled, stripped code. The check legs install
   # them and docker-build.yml builds its images from them, so the wheels that pass the tests are
   # the wheels that ship. Native runners: a CI runner wheel is not valid for the Debian image,
-  # arm64 needs its own.
+  # arm64 needs its own. The ABI is fixed (Python 3.14), so the artifact name carries only the
+  # architecture: wheels-amd64 and wheels-arm64. Each holds wheels/ and SHA256SUMS beside it.
   wheels:
     name: Wheels (${{ matrix.arch }})
     # Fork pull requests get no repository secrets, so the private git dependencies cannot be built.
@@ -195,10 +196,10 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
             platform: linux/amd64
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             platform: linux/arm64
     steps:
       - name: Checkout repository
@@ -227,14 +228,14 @@ jobs:
           pull: true
           push: false
           provenance: false
-          outputs: type=local,dest=${{ runner.temp }}/wheels
+          outputs: type=local,dest=${{ runner.temp }}/wheel-artifact
           secrets: |
             python_libraries_token=${{ secrets.RELEASE_TOKEN }}
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-${{ matrix.arch }}
-          path: ${{ runner.temp }}/wheels/
+          path: ${{ runner.temp }}/wheel-artifact/
           retention-days: 30
           if-no-files-found: error
   # ruff and pytest are independent, so they run as parallel legs instead of one
@@ -244,7 +245,7 @@ jobs:
     needs: wheels
     # Fork pull requests get no repository secrets, so the wheels job (and with it this one) is skipped.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -273,27 +274,31 @@ jobs:
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: wheels-amd64
-          path: ${{ runner.temp }}/wheels
-      # The requirement files are generated from pyproject.toml into the runner temp directory;
-      # wheels only, so no dependency builds from source. The gillbates-* packages are split off
-      # and installed from the wheel artifact: no git and no token.
+          path: ${{ runner.temp }}/wheel-artifact
+      # uv is pinned and used only to read uv.lock; the packages are installed by pip.
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+      # Token-free: a lock that already satisfies pyproject.toml needs no git access, a stale one fails.
+      - name: uv.lock is current
+        run: uv lock --check
+      # The public dependencies, dev extra included, come from uv.lock with hashes, wheels only. The
+      # gillbates-* wheels are verified (locked set, versions, SHA256SUMS) and installed as files.
       - name: Install dependencies
         env:
-          WHEELS_DIR: ${{ runner.temp }}/wheels
+          ARTIFACT_DIR: ${{ runner.temp }}/wheel-artifact
         run: |
           set -euo pipefail
-          python tools/pyproject-deps.py dev > "$RUNNER_TEMP/requirements-ci.txt"
-          python tools/pyproject-deps.py > "$RUNNER_TEMP/requirements-all.txt"
-          grep -v '^gillbates-' "$RUNNER_TEMP/requirements-all.txt" >> "$RUNNER_TEMP/requirements-ci.txt"
-          expected="$(grep -c '^gillbates-' "$RUNNER_TEMP/requirements-all.txt")"
-          found="$(find "$WHEELS_DIR" -maxdepth 1 -name 'gillbates_*.whl' | wc -l)"
-          if [ "$expected" -eq 0 ] || [ "$found" -ne "$expected" ]; then
-            echo "::error::expected $expected gillbates wheels in $WHEELS_DIR, found $found"
-            exit 1
-          fi
-          pip install --only-binary=:all: -r "$RUNNER_TEMP/requirements-ci.txt" "$WHEELS_DIR"/gillbates_*.whl
+          uv export --frozen --extra dev --no-emit-project --no-annotate --no-header \
+            | { grep -v '^gillbates-' || true; } > "$RUNNER_TEMP/requirements-ci.txt"
+          python tools/private_wheels.py --lock uv.lock verify "$ARTIFACT_DIR" > "$RUNNER_TEMP/private-wheels.txt"
+          mapfile -t private_wheels < "$RUNNER_TEMP/private-wheels.txt"
+          pip install --require-hashes --only-binary :all: --no-deps -r "$RUNNER_TEMP/requirements-ci.txt"
+          pip install --no-deps "${private_wheels[@]}"
           pip check
-          python -c 'import importlib, pathlib, sys; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path(sys.argv[1]).glob("gillbates_*.whl")]' "$WHEELS_DIR"
+          python -c 'import importlib, pathlib, sys; [importlib.import_module(w.name.split("-")[0]) for w in pathlib.Path(sys.argv[1]).glob("gillbates_*.whl")]' "$ARTIFACT_DIR/wheels"
       - name: Run ruff
         if: matrix.check == 'ruff'
         run: ruff check --output-format=github .
@@ -307,7 +312,7 @@ jobs:
         run: pytest -q -p no:xdist
   source-scan:
     name: Source secrets + misconfiguration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
 
     steps:
@@ -324,22 +329,31 @@ jobs:
       # committed secrets and for Dockerfile and Compose misconfiguration. Trivy runs as
       # the CLI instead of the action, because the gate has to read the scanner log: the
       # action's output is not available to a later step.
+      # The release archive is verified against the SHA-256 its publisher lists in
+      # trivy_0.70.0_checksums.txt; version and checksum equal the trivy-action default.
       - name: Install Trivy
-        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
-        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
-        with:
-          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
-          cache: true
+        env:
+          TRIVY_VERSION: '0.70.0'
+          TRIVY_SHA256: 8b4376d5d6befe5c24d503f10ff136d9e0c49f9127a4279fd110b727929a5aa9
+        run: |
+          set -euo pipefail
+          python3 tools/install_trivy.py --version "$TRIVY_VERSION" --sha256 "$TRIVY_SHA256" \
+            --dest "$RUNNER_TEMP/trivy-bin"
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/trivy-bin/trivy" --version
 
       # Exit 0 even with findings: the verdict comes from the report in the next step, and
       # a scanner error still fails this step. Excluded paths are tooling and build output
       # that never ship: .git, virtualenvs, bytecode, the built docs site and tool caches.
       - name: Trivy source scan
+        env:
+          # Trivy loads ./.trivyignore by default; the report must stay complete.
+          TRIVY_IGNOREFILE: /dev/null
         run: |
           set -euo pipefail
           trivy fs --scanners secret,misconfig \
             --skip-dirs .git,.venv,venv,__pycache__,site,.pytest_cache,.ruff_cache \
-            --severity CRITICAL,HIGH --ignorefile .trivyignore --timeout 5m \
+            --timeout 5m \
             --skip-version-check --exit-code 0 \
             --format json --output "$RUNNER_TEMP/trivy-source.json" . \
             2>&1 | tee "$RUNNER_TEMP/trivy-source.log"
@@ -352,6 +366,7 @@ jobs:
           set -euo pipefail
           python3 tools/trivy_report.py status "$RUNNER_TEMP/trivy-source.json" \
             --expect-class config --expect-class secret --input . \
+            --ignorefile .trivyignore \
             --log-file "$RUNNER_TEMP/trivy-source.log" --fail-on-findings \
             --summary-title "Trivy (source)" --list 20 >> "$GITHUB_STEP_SUMMARY"
 

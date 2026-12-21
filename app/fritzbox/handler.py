@@ -2,6 +2,7 @@
 #
 # app/fritzbox/handler.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 import asyncio
@@ -12,6 +13,7 @@ import re
 import ssl
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx2
@@ -65,6 +67,7 @@ from app.utils.common import PermanentConfigError, grab, parse_bool
 from app.utils.log import get_logger
 from app.utils.measurement import METRIC_TYPES, FritzMeasurement
 from app.utils.settings import reveal
+from app.utils.supervision import no_heartbeat
 
 log = get_logger()
 
@@ -127,6 +130,9 @@ class FritzBoxHandlerBase:
         self._streak_reason: str | None = None
         # Set on cancellation: late failures of in-flight requests are expected then.
         self.shutting_down = False
+        # Replaced by main with the supervisor's liveness callback; a no-op without supervision.
+        self.heartbeat: Callable[[], None] = no_heartbeat
+        self.wan_watch_heartbeat: Callable[[], None] = no_heartbeat
         self._attempt_blocked = False
         self._rejected_attempts = 0
         self.services = []
@@ -297,12 +303,16 @@ class FritzBoxHandlerBase:
 
         async def query_service(service):
             async with service_query_limit:
-                return await asyncio.to_thread(self._query_service_with_backoff, service)
-
+                result = await asyncio.to_thread(self._query_service_with_backoff, service)
+                self.heartbeat()
+                return result
         while True:
+            self.heartbeat()
             self.current_result_list = []
             services_to_request = []
-            if await self._before_cycle():
+            cycle_ready = await self._before_cycle()
+            self.heartbeat()
+            if cycle_ready:
                 services_to_request = [
                     service for service in self.services
                     if self.discovery_done is False or service.should_be_requested() is True
@@ -325,12 +335,13 @@ class FritzBoxHandlerBase:
             for result in self.current_result_list:
                 log.debug("%s measurement collected", result.name)
                 await queue.put(result)
-
+                self.heartbeat()
             self.discovery_done = True
             self._review_cycle(results)
             reason = self._permanent_rejection()
             if reason is not None:
                 raise PermanentConfigError(f"{self.name} '{self.config.hostname}' {reason}")
+            self.heartbeat()
             await asyncio.sleep(1)
 
 
@@ -496,6 +507,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
         watcher: WanWatcher | None = None
         failures = 0
         while True:
+            self.wan_watch_heartbeat()
             delay = interval
             if self.init_successful is True:
                 if watcher is None:
@@ -523,6 +535,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
                     failures += 1
                 else:
                     failures = 0
+                self.wan_watch_heartbeat()
                 for event in events:
                     await self._publish_wan_event(event, queue)
                 if failures:

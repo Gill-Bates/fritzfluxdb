@@ -2,6 +2,7 @@
 #
 # tests/conftest.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+# SPDX-License-Identifier: MPL-2.0
 #
 
 """Shared test setup."""
@@ -42,6 +43,12 @@ def _restore_project_loggers():
         logger.handlers[:] = handlers
         logger.propagate = propagate
         logger.disabled = disabled
+
+
+# Keeps tests away from the real /tmp marker the container healthcheck reads.
+@pytest.fixture(autouse=True)
+def _isolated_degraded_file(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.utils.supervision.DEGRADED_FILE", str(tmp_path / "degraded"))
 
 
 # in_test_mode is a process-wide @cache of TESTMODE; clear it around every test so no result leaks.
