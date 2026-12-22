@@ -9,6 +9,7 @@
 
 import asyncio
 import configparser
+import logging
 from types import SimpleNamespace
 
 from gillbates_public_ip import FamilyResult, PublicIPs
@@ -18,6 +19,7 @@ from app.fritzbox.handler import FritzBoxHandler
 from app.influxdb.handler import questdb_event_columns
 from app.monitoring import monitor as monitoring
 from app.monitoring.metrics import MONITORING_EVENT_METRICS
+from app.utils import log as app_log
 
 
 class Clock:
@@ -35,7 +37,7 @@ def _drain(queue):
     return {m.name: m for m in [queue.get_nowait() for _ in range(queue.qsize())]}
 
 
-def test_speedtest_runs_at_start_after_interruption_and_at_latest_after_the_interval(tmp_path, monkeypatch):
+def test_speedtest_runs_at_start_after_interruption_and_at_latest_after_the_interval(tmp_path, monkeypatch, caplog):
     async def fake_run():
         return {"status": "ok", "download_mbit": 100.0, "upload_mbit": 40.0, "rtt_ms": 9.0, "jitter_ms": 1.0,
                 "server": "test"}
@@ -47,7 +49,12 @@ def test_speedtest_runs_at_start_after_interruption_and_at_latest_after_the_inte
     assert scheduler.due() is None
     clock.now += 60
     assert scheduler.due() == "startup"
-    asyncio.run(scheduler.run("startup", queue))
+    with caplog.at_level(logging.DEBUG, logger="fritzFlux"):
+        asyncio.run(scheduler.run("startup", queue))
+    assert [(record.levelno, record.getMessage()) for record in caplog.records if "speedtest" in record.getMessage().lower()] == [
+        (logging.DEBUG, "Starting speedtest (startup)"),
+        (logging.INFO, "Speedtest (startup): download 100.0 Mbit/s, upload 40.0 Mbit/s, ping 9.0 ms, jitter 1.0 ms, server test"),
+    ]
     rows = _drain(queue)
     assert rows["speedtest_download_mbit"].value == 100.0
     assert len({m.timestamp for m in rows.values()}) == 1
@@ -64,6 +71,28 @@ def test_speedtest_runs_at_start_after_interruption_and_at_latest_after_the_inte
     assert scheduler.due() is None
     clock.now += monitoring.SETTLE_DELAY
     assert scheduler.due() == "wan_restored"
+
+
+def test_speedtest_command_is_visible_only_at_debug(monkeypatch, caplog):
+    monkeypatch.setattr(app_log.LINE_LOG, "setup", lambda level: None)
+    project_logger = app_log.get_logger()
+    speedtest_logger = logging.getLogger("gillbates_speedtest.tester")
+    original_level = project_logger.level
+    try:
+        for level in ("INFO", "DEBUG"):
+            app_log.setup_logging(level)
+            with caplog.at_level(logging.DEBUG, logger="gillbates_speedtest.tester"):
+                speedtest_logger.info("SPEEDTEST cmd=%s", "librespeed-cli")
+                speedtest_logger.warning("Speedtest warning")
+            records = [(record.levelno, record.getMessage()) for record in caplog.records]
+            assert (logging.DEBUG, "SPEEDTEST cmd=librespeed-cli") in records if level == "DEBUG" else not any(
+                "SPEEDTEST cmd=" in message for _, message in records
+            )
+            assert (logging.WARNING, "Speedtest warning") in records
+            caplog.clear()
+    finally:
+        project_logger.setLevel(original_level)
+        speedtest_logger.removeFilter(app_log._speedtest_log_filter)
 
 
 def test_failed_speedtest_waits_before_the_retry_unless_the_line_was_restored(tmp_path, monkeypatch):

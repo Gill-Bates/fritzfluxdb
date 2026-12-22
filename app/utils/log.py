@@ -16,6 +16,14 @@ from app.utils.common import LINE_LOG, LOG_SOURCE, do_error_exit
 valid_log_levels = ["DEBUG", "INFO", "WARNING", "ERROR"]
 
 
+def _speedtest_log_filter(record):
+    if record.levelno == logging.INFO and record.msg == "SPEEDTEST cmd=%s":
+        record.levelno = logging.DEBUG
+        record.levelname = logging.getLevelName(logging.DEBUG)
+        return get_logger().isEnabledFor(logging.DEBUG)
+    return True
+
+
 def get_logger():
     """
     Return the shared project logger, for use in every module
@@ -61,6 +69,7 @@ def setup_logging(log_level=None, log_queue=None):
     logger.handlers.clear()
     logger.setLevel(numeric_log_level)
     logger.propagate = True
+    logging.getLogger("gillbates_speedtest.tester").addFilter(_speedtest_log_filter)
 
     if log_queue is not None:
         try:

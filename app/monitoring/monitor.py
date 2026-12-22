@@ -165,10 +165,10 @@ class SpeedtestScheduler:
         try:
             lease = await acquire_speedtest_run_lease_async(self._state_dir)
         except (SpeedtestBusyError, SpeedtestCooldownError) as exc:
-            log.info("Speedtest postponed: %s", exc)
+            log.debug("Speedtest postponed: %s", exc)
             return
         async with lease:
-            log.info("Starting speedtest (%s)", reason)
+            log.debug("Starting speedtest (%s)", reason)
             result = await run_speedtest()
             if result["status"] != "ok":
                 log.warning("Speedtest failed: %s", result["reason"])
