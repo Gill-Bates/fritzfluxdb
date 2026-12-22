@@ -1,13 +1,20 @@
-# fritzFluxDB
+# fritzFluxDB { .hero-title }
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Gill-Bates/fritzfluxdb/refs/heads/main/.github/img/fritz_logo.svg" alt="fritzFluxDB Logo" width="350">
-</p>
+<div class="hero" markdown>
 
+<img src="https://raw.githubusercontent.com/Gill-Bates/fritzfluxdb/refs/heads/main/.github/img/fritz_logo.svg" alt="fritzFluxDB" class="hero__logo" width="350">
+
+<p class="hero__tagline">
 fritzFluxDB is a lightweight, container-friendly daemon that collects metrics from a
 FRITZ!Box and writes them to InfluxDB v1, InfluxDB v2, or QuestDB. It also exposes call logs,
 router logs, VPN data, network hosts, connection information, system statistics, and supported
 smart-home metrics to the selected time-series backend.
+</p>
+
+[Get started](getting-started/installation.md){ .md-button .md-button--primary }
+[View on GitHub](https://github.com/Gill-Bates/fritzfluxdb){ .md-button }
+
+</div>
 
 !!! tip "QuestDB is the recommended backend"
     InfluxDB v1 and v2 remain supported. See [Backend overview](storage/overview.md) for the reasons.
