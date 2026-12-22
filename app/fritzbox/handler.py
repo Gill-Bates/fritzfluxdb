@@ -371,6 +371,8 @@ class FritzBoxHandler(FritzBoxHandlerBase):
         self._wan_interrupted = False
         # Monotonic time of the last restored WAN connection; written by worker threads and the loop.
         self.wan_restored_at: float | None = None
+        self.wan_address_changed_at: float | None = None
+        self._wan_addresses: dict[str, str] = {}
         self._wan_status_call: tuple[str, str] | None = None
         self._wan_metadata_after = 0.0
         self.add_services(FritzBoxTR064Service, service_definitions.tr064_services)
@@ -378,6 +380,17 @@ class FritzBoxHandler(FritzBoxHandlerBase):
     @property
     def wan_down(self) -> bool:
         return self._wan_interrupted or self._wan_connected is False
+
+    def _observe_wan_address(self, result: dict) -> None:
+        """Note when the box reports another external address or prefix; the first report is no change."""
+        for key in ("NewExternalIPAddress", "NewExternalIPv6Address", "NewIPv6Prefix"):
+            value = result.get(key)
+            # An unset address while the line is down is not a new one.
+            if not value or value in ("0.0.0.0", "::"):
+                continue
+            if self._wan_addresses.get(key, value) != value:
+                self.wan_address_changed_at = time.monotonic()
+            self._wan_addresses[key] = value
 
     def _observe_wan_connection(self, result: dict) -> None:
         connected = parse_connection_status(result.get("NewConnectionStatus"))
@@ -890,6 +903,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
             log.debug(debug_msg)
 
             queried = True
+            self._observe_wan_address(call_result)
 
             for key, value in call_result.items():
                 log.debug("%s result field available: %s (%s)", self.name, key, type(value).__name__)

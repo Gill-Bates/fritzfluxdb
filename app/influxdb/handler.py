@@ -67,9 +67,9 @@ from app.influxdb.config import (
     DownsamplingProfile,
     InfluxDBConfig,
 )
+from app.monitoring.metrics import MONITORING_EVENT_METRICS
 from app.utils.common import PermanentConfigError
 from app.utils.log import get_logger
-from app.monitoring.metrics import MONITORING_EVENT_METRICS
 from app.utils.measurement import (
     METRIC_TYPES,
     FritzMeasurement,

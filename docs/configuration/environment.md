@@ -74,6 +74,17 @@ Used for `DB_TYPE=questdb`. QuestDB settings are mapped to the equivalent writer
 | `QUESTDB_DOWNSAMPLING` | empty | Optional profile: `low`, `medium`, or `high`. |
 | `QUESTDB_USERNAME` / `QUESTDB_PASSWORD` | — | Optional basic authentication; set both or neither. |
 
+## Public IP and speedtest
+
+See [Public IP and speedtest](data-model.md#public-ip-and-speedtest). The INI sections are
+`[public_ip]` and `[speedtest]`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PUBLIC_IP_ENABLED` | `true` | Log and store changes of the public address. |
+| `SPEEDTEST_ENABLED` | `true` | Run speedtests. |
+| `SPEEDTEST_MAX_INTERVAL_HOURS` | `24` | Longest time between two speedtests, `1` to `24` hours. |
+
 ## Validation
 
 Configuration is validated before the first connection. An unusable value stops the daemon with

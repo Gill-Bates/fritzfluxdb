@@ -36,6 +36,7 @@ class WanState(Protocol):
     """What the monitors need to know about the WAN line."""
 
     wan_restored_at: float | None
+    wan_address_changed_at: float | None
 
     @property
     def wan_down(self) -> bool: ...
@@ -57,19 +58,20 @@ async def _put_event(queue: asyncio.Queue, box_tag: str, log_type: str, uid: str
 
 
 class PublicIPMonitor:
-    """Log and store every change of the public address, checked on an interval and after a reconnect."""
+    """Log and store every change of the public address, checked whenever the FRITZ!Box signals one."""
 
     def __init__(
             self,
             wan: WanState,
             box_tag: str,
-            interval: float,
+            retry_delay: float,
             *,
             detector: PublicIPDetector | None = None,
             clock: Callable[[], float] = time.monotonic):
         self._wan = wan
         self._box_tag = box_tag
-        self._interval = interval
+        self._retry_delay = retry_delay
+        self._found = False
         # A missing IPv6 route is normal and would otherwise be reported on every check.
         self._detector = detector or PublicIPDetector(log=LogSink(debug=log.debug, info=log.debug, warning=log.warning))
         self._clock = clock
@@ -80,14 +82,18 @@ class PublicIPMonitor:
     def due(self) -> bool:
         if self._wan.wan_down:
             return False
-        if self._checked_at is None or self._clock() - self._checked_at >= self._interval:
+        if self._checked_at is None:
             return True
-        restored = self._wan.wan_restored_at
-        return restored is not None and restored > self._checked_at
+        signals = (self._wan.wan_restored_at, self._wan.wan_address_changed_at)
+        if any(at is not None and at > self._checked_at for at in signals):
+            return True
+        # Without any answer the last signal is still unconfirmed.
+        return not self._found and self._clock() - self._checked_at >= self._retry_delay
 
     async def check(self, queue: asyncio.Queue) -> None:
         self._checked_at = self._clock()
         result = await self._detector.adetect_all()
+        self._found = bool(result.ipv4.address or result.ipv6.address)
         for label, found in (("IPv4", result.ipv4), ("IPv6", result.ipv6)):
             # A failed detection keeps the last known address and is not a change.
             address, previous = found.address, self.addresses.get(found.family)

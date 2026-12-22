@@ -78,7 +78,7 @@ def add_monitor_workers(
     box_tag = handler.config.box_tag
     monitors: list[tuple[str, PublicIPMonitor | SpeedtestScheduler]] = []
     if public_ip.enabled:
-        monitors.append(("Public IP monitor", PublicIPMonitor(handler, box_tag, public_ip.interval)))
+        monitors.append(("Public IP monitor", PublicIPMonitor(handler, box_tag, handler.config.request_interval)))
     if speedtest.enabled:
         monitors.append(("Speedtest scheduler", SpeedtestScheduler(handler, box_tag, speedtest.max_interval_hours * 3600)))
     for name, monitor in monitors:

@@ -96,6 +96,37 @@ Limits:
   `probable`.
 - If a DSL action is not available on your model, DSL interruptions stay `unknown`.
 
+## Public IP and speedtest
+
+Both use the FRITZ!Box only as the trigger; the address and the bandwidth are measured from the host
+or container that runs fritzfluxdb, so its traffic must leave through the monitored line.
+
+The public IPv4 and IPv6 address is looked up at start, after a WAN interruption and when the
+FRITZ!Box reports another external address or IPv6 prefix. If no address can be determined, the
+lookup is repeated at `FRITZBOX_REQUEST_INTERVAL`. The lookup asks public echo services (Cloudflare,
+ipify, icanhazip, OpenDNS and Google DNS). A change that the FRITZ!Box does not report, for example
+a new address of a carrier-grade NAT or a VPN exit, is not noticed until the next signal. Docker
+networks without an IPv6 route report IPv4 only.
+
+A speedtest (`librespeed-cli`, included in the image) runs 30 seconds after start and after every
+WAN interruption, and at the latest `SPEEDTEST_MAX_INTERVAL_HOURS` after the previous successful one.
+It does not run while the line is down; a failed run is repeated after 15 minutes or after the next
+reconnect. Every run uses bandwidth on the monitored line.
+
+Each address change and each successful speedtest is one event with a `log_entry` text, so it also
+appears in the log dashboards. `log_type` is `public_ip` or `speedtest`:
+
+| Field | Content |
+| --- | --- |
+| `public_ip_address` / `public_ip_previous` | New and previous address (text). The previous one is omitted for the first lookup after a start. |
+| `speedtest_download_mbit` / `speedtest_upload_mbit` | Bandwidth in Mbit/s. |
+| `speedtest_ping_ms` / `speedtest_jitter_ms` | Latency in milliseconds. |
+| `speedtest_server` | Name of the measurement server. |
+| `speedtest_trigger` | `startup`, `wan_restored` or `interval`. |
+
+QuestDB stores them in `<name>_events` with the retention of `QUESTDB_DATA_RETENTION_DAYS`; they are
+not downsampled. InfluxDB needs no extra setup.
+
 ## Startup preflight
 
 Before the first measurement is polled, fritzFluxDB checks the FRITZ!Box and the database. A

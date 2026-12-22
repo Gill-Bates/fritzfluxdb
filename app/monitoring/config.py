@@ -21,7 +21,6 @@ class PublicIPConfig(ConfigModel):
     label: ClassVar[str] = "PublicIP"
 
     enabled: bool = True
-    interval: int = Field(default=300, ge=60, le=86400)
 
 
 class SpeedtestConfig(ConfigModel):
