@@ -79,12 +79,10 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-randomly" },
     { name = "pytest-xdist" },
     { name = "ruff" },
-    { name = "tomlkit" },
 ]
 docs = [
     { name = "zensical" },
@@ -96,17 +94,15 @@ requires-dist = [
     { name = "gillbates-github-release-checker", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.3.0" },
     { name = "gillbates-influxdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Finfluxdb-client&rev=gillbates-influxdb-client-v0.17.0" },
     { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.0" },
-    { name = "gillbates-questdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.0" },
+    { name = "gillbates-questdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.1" },
     { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.15.1" },
     { name = "gillbates-watchdog", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fwatchdog&rev=gillbates-watchdog-v0.1.0" },
     { name = "httpx2", specifier = "==2.18.1" },
-    { name = "packaging", marker = "extra == 'dev'", specifier = "==26.4" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.2.0" },
     { name = "pytest-randomly", marker = "extra == 'dev'", specifier = "==5.1.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = "==3.9.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.8" },
-    { name = "tomlkit", marker = "extra == 'dev'", specifier = "==0.15.3" },
     { name = "xmltodict", specifier = "==1.1.1" },
     { name = "zensical", marker = "extra == 'docs'", specifier = "==0.1.7" },
 ]
@@ -142,8 +138,8 @@ source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirector
 
 [[package]]
 name = "gillbates-questdb-client"
-version = "0.21.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
+version = "0.21.1"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.1#aca750a39997d313a4950cd543b8e308643732b8" }
 dependencies = [
     { name = "httpx2" },
 ]
@@ -511,15 +507,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/72/34/4cca9739254130627bde87500b3f2b512154fe2f278efa7e2a5e10ad4bcb/tomli-2.5.0-cp314-cp314t-win_amd64.whl", hash = "sha256:f15e3e0b835a6d68b10c86bf80a3149780498d6911c93c3ffd1861d19f9200f1", size = 117814, upload-time = "2026-10-07T12:23:11.486Z" },
     { url = "https://files.pythonhosted.org/packages/7d/fb/afa530d47dd80a78fce43beac6bc6e00f84558eafcffbc6f37b21e80d056/tomli-2.5.0-cp314-cp314t-win_arm64.whl", hash = "sha256:6664b7ae7af7294256c53960a6103077f4914cec8ff98479c352f622c6f6b2f0", size = 115188, upload-time = "2026-10-07T12:23:12.728Z" },
     { url = "https://files.pythonhosted.org/packages/60/3f/3e3f8fd0919249b0200c80fbc4f9a1e70be19f9883da71dfb7f8b9ab8aca/tomli-2.5.0-py3-none-any.whl", hash = "sha256:32a7b79ac57a2e83670ce329ccf675798bc5a2094783a63676866b70503f2e2b", size = 14765, upload-time = "2026-10-07T12:23:36.875Z" },
-]
-
-[[package]]
-name = "tomlkit"
-version = "0.15.3"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c9/85/4a7c68111c057a6498f5bc721ef93b388b420bb31d7020759f18a5f0c2ec/tomlkit-0.15.3.tar.gz", hash = "sha256:b3c3020ec1a4bd469d12e31fb4da938e7f6ba758cdbec3fd9047db63120eaf81", size = 204435, upload-time = "2026-11-24T07:21:10.422Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl", hash = "sha256:a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1", size = 55467, upload-time = "2026-11-24T07:21:11.239Z" },
 ]
 
 [[package]]

@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: MPL-2.0
 #
 
-"""Native client against the values fritzconnection 1.15.1 returned (R4/R7, A.9).
+"""Measurement values built from the native client match those from fritzconnection 1.15.1 (R4/R7, A.9).
 
 ``GOLDEN`` was recorded once by running the real library against a local server
 that served the fixture below; the library is not imported here. The XML layout
@@ -15,10 +15,6 @@ is an assumption from the library structure, not a capture of a real box.
 import ast
 
 import pytest
-from gillbates_fritzbox_client.tr064.exceptions import (
-    TR064ActionNotFoundError,
-    TR064ServiceNotFoundError,
-)
 
 from app.utils.measurement import FritzMeasurement
 from tests.fakebox import FakeFritzBox, FakeService
@@ -78,12 +74,6 @@ DEVIATIONS: dict[tuple[str, str], dict[str, tuple[str, str] | None]] = {
         "NewFlag": None,  # boolean text other than 0/1
     },
 }
-NEW_EXCEPTIONS = {
-    ("WANDSLInterfaceConfig", "X_AVM_DE_GetDSLDiagnoseInfo"): TR064ActionNotFoundError,
-    ("WANPPPConnection:2", "GetInfo"): TR064ServiceNotFoundError,
-}
-
-
 def compat_box() -> FakeFritzBox:
     """Box covering every service alias and SCPD data type the application reads."""
     services = [
@@ -151,38 +141,6 @@ def _native(service: str, action: str) -> dict:
         return client.call_action(service, action)
     finally:
         client.close()
-
-
-def _described(result: dict) -> dict[str, tuple[str, str]]:
-    return {key: (type(value).__name__, repr(value)) for key, value in result.items()}
-
-
-def _expected_native(key: tuple[str, str]) -> dict[str, tuple[str, str]]:
-    expected = dict(GOLDEN[key])
-    for field_name, replacement in DEVIATIONS.get(key, {}).items():
-        if replacement is None:
-            del expected[field_name]
-        else:
-            expected[field_name] = replacement
-    return expected
-
-
-@pytest.mark.parametrize("key", list(GOLDEN))
-def test_native_matches_recorded_fritzconnection_results(key):
-    golden = GOLDEN[key]
-    if isinstance(golden, tuple):
-        with pytest.raises(NEW_EXCEPTIONS[key]):
-            _native(*key)
-        return
-    assert _described(_native(*key)) == _expected_native(key)
-
-
-def test_documented_deviations_only():
-    # Every listed deviation really differs from the recorded value, so the list cannot go stale.
-    for key, deviations in DEVIATIONS.items():
-        for field_name, replacement in deviations.items():
-            assert replacement != GOLDEN[key][field_name]
-    assert set(NEW_EXCEPTIONS) == {key for key, value in GOLDEN.items() if isinstance(value, tuple)}
 
 
 def _recorded_value(type_name: str, text: str):

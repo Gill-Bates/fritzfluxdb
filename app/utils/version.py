@@ -16,10 +16,9 @@ Reading never raises - missing metadata/files fall back to sensible defaults.
 from __future__ import annotations
 
 import os
-import tomllib
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as _pkg_version
 from pathlib import Path
+
+from gillbates_github_release_checker import project_version
 
 DESCRIPTION = "fritzfluxdb"
 REPO_SLUG = "Gill-Bates/fritzfluxdb"
@@ -37,19 +36,8 @@ def _build_info_candidates() -> tuple[Path, ...]:
 
 def read_project_version() -> str:
     """Read the project version from pyproject.toml or installed metadata."""
-    for root in _project_roots():
-        try:
-            with (root / "pyproject.toml").open("rb") as project_file:
-                version = tomllib.load(project_file).get("project", {}).get("version")
-        except (OSError, tomllib.TOMLDecodeError):
-            continue
-        if isinstance(version, str) and version.strip():
-            return version.strip()
-
-    try:
-        return _pkg_version("fritzfluxdb")
-    except PackageNotFoundError:
-        return "dev"
+    pyprojects = (root / "pyproject.toml" for root in _project_roots())
+    return project_version(*pyprojects, distribution="fritzfluxdb") or "dev"
 
 
 def _project_roots() -> tuple[Path, ...]:

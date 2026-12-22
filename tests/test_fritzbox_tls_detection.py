@@ -111,7 +111,7 @@ class _LuaClient:
         pass
 
     @contextlib.contextmanager
-    def stream(self, method, url, *, params=None, timeout=None, extensions=None):
+    def stream(self, method, url, *, params=None, timeout=None, headers=None, extensions=None):
         self.urls.append(url)
         if url.startswith("https:") and self.https_error is not None:
             raise self.https_error
@@ -132,7 +132,6 @@ def test_lua_detects_protocol_without_certificate_verification(monkeypatch, http
         "app.fritzbox.handler.httpx2.Client",
         lambda **kwargs: client_options.append(kwargs) or _LuaClient(urls, error),
     )
-    monkeypatch.setattr(FritzBoxLuaHandler, "_legacy_login_response", lambda *_: "response")
     handler = FritzBoxLuaHandler(config)
 
     handler.connect()

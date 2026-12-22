@@ -48,6 +48,9 @@ class FakeAdmin:
         self.confirmed_ids = {}
         self.ids_now = {}
 
+    async def version(self):
+        return "10.0.1"
+
     async def current_ids(self, names):
         return {name: self.ids_now.get(name) for name in names}
 
@@ -581,30 +584,30 @@ def test_cli_partial_failure_keeps_the_configuration_error_class():
     assert isinstance(_partial_failure(AdminConfigError("denied"), ["a"], ["b"]), AdminConfigError)
 
 
-def test_doctor_rejects_a_questdb_older_than_version_10_with_exit_78(monkeypatch, capsys):
-    from app.utils.questdb_admin import AdminConfigError
+def _doctor_against(monkeypatch, build):
+    monkeypatch.setenv("DB_TYPE", "questdb")
+    monkeypatch.setenv("QUESTDB_HOSTNAME", "db")
+    real_client = httpx2.AsyncClient
 
-    class OldAdmin(FakeAdmin):
-        async def query(self, sql):
-            if "build()" in sql:
-                return [["Build Information: QuestDB 9.2.1, JDK 21"]]
-            return await super().query(sql)
+    def answer(request):
+        rows = [[build]] if "build" in str(request.url) else []
+        return httpx2.Response(200, json={"dataset": rows})
 
-    with pytest.raises(AdminConfigError, match="version 10 or newer"):
-        invoke(OldAdmin(), "doctor")
-    capsys.readouterr()
+    def client(**kwargs):
+        return real_client(**{**kwargs, "transport": httpx2.MockTransport(answer)})
+    monkeypatch.setattr(httpx2, "AsyncClient", client)
+    return asyncio.run(main_async(["doctor"]))
 
 
-@pytest.mark.parametrize("build", ["Build Information: QuestDB 10.0.1, JDK 25", "something else"])
-def test_doctor_accepts_questdb_10_and_an_unreadable_build_string(build, capsys):
-    class NewAdmin(FakeAdmin):
-        async def query(self, sql):
-            if "build()" in sql:
-                return [[build]]
-            return await super().query(sql)
+@pytest.mark.parametrize(("build", "message"), [
+    ("Build Information: QuestDB 9.2.1, JDK 21", "version 10 or newer"),
+    ("something else", "Unrecognized QuestDB build information"),
+])
+def test_doctor_rejects_an_old_or_unreadable_questdb_with_exit_78(monkeypatch, capsys, build, message):
+    assert _doctor_against(monkeypatch, build) == 78
+    assert message in capsys.readouterr().err
 
-    invoke(NewAdmin(), "doctor")
 
-    output = capsys.readouterr().out
-    assert f"OK ({build})" in output
-    assert "BOX TABLE" in output
+def test_doctor_reports_the_version_of_a_supported_questdb(monkeypatch, capsys):
+    assert _doctor_against(monkeypatch, "Build Information: QuestDB 10.0.1, JDK 25") == 0
+    assert "OK (10.0.1)" in capsys.readouterr().out

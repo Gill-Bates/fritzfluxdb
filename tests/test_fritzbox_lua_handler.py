@@ -31,40 +31,6 @@ def make_handler():
     return handler
 
 
-@pytest.mark.parametrize(
-    ("challenge", "password", "expected"),
-    [
-        # example from the AVM login documentation (legacy MD5 challenge)
-        ("1234567z", "äbc", "1234567z-9e224a41eeefa284df7bb0f26c2913e2"),
-        (
-            "2$10000$5A1711$2000$2c3cf9d53a6e1a3a3d4a4a5b6c7d8e9f",
-            "password",
-            "2c3cf9d53a6e1a3a3d4a4a5b6c7d8e9f$358104c5884bdee6304bd32f1b0125b4933b65ae4d8f17af6c738f17d19bb392",
-        ),
-    ],
-)
-def test_login_response_vectors(challenge, password, expected):
-    assert FritzBoxLuaHandler._login_response(challenge, password) == expected
-
-
-@pytest.mark.parametrize(
-    "challenge",
-    [
-        "2$10000$5A1711$2000",             # too few fields
-        "2$10000$5A1711$2000$ab$cd",       # too many fields
-        "2$ten$5A1711$2000$ab",            # non-numeric iterations
-        "2$0$5A1711$2000$ab",              # zero iterations
-        "2$99999999$5A1711$2000$ab",       # iterations above the sanity cap
-        "2$10000$zz$2000$ab",              # salt is not hex
-        "2$10000$$2000$ab",                # empty salt
-        "3$10000$5A1711$2000$ab",          # unknown format version
-        "1234$5678",                       # '$' without a known prefix
-    ],
-)
-def test_invalid_login_challenge_is_rejected(challenge):
-    assert FritzBoxLuaHandler._login_response(challenge, "password") is None
-
-
 def test_connect_stops_on_an_invalid_challenge(monkeypatch):
     handler = make_handler()
     handler.sid = None
@@ -331,7 +297,7 @@ def test_repeated_parser_failure_is_logged_once_per_interval(caplog):
     for _ in range(5):
         assert handler.request(service, additional_params={}) is None
 
-    errors = [r for r in caplog.records if r.levelname == "ERROR" and "unsupported call log header" in r.getMessage()]
+    errors = [r for r in caplog.records if r.levelname == "WARNING" and "unsupported call log header" in r.getMessage()]
     assert len(errors) == 1
 
 
@@ -350,9 +316,8 @@ def test_changing_parser_message_stays_throttled_under_one_key(caplog):
     service.response_parser = bad_parser
     for _ in range(5):
         assert handler.request(service, additional_params={}) is None
-    errors = [r for r in caplog.records if r.levelname == "ERROR" and "request parsing" in r.getMessage()]
+    errors = [r for r in caplog.records if r.levelname == "WARNING" and "request parsing" in r.getMessage()]
     assert len(errors) == 1
-    assert len(handler._transport_error_log_state) == 1
 
 
 def test_request_after_close_returns_none_without_touching_the_session():

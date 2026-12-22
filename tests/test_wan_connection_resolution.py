@@ -16,7 +16,6 @@ import pytest
 from gillbates_fritzbox_client.tr064.exceptions import TR064ProtocolError
 from gillbates_fritzbox_client.wan_connection import (
     parse_default_connection,
-    resolve_status_call,
 )
 from gillbates_fritzbox_client.wan_watch import WanWatcher
 
@@ -53,19 +52,6 @@ def route_box(value="1.WANPPPConnection.1"):
     return box
 
 
-@pytest.mark.parametrize(("value", "physical", "expected"), [
-    ("1.WANPPPConnection.1", "Ethernet", "WANPPPConnection:1"),
-    ("1.WANIPConnection.1", "DSL", "WANIPConnection:1"),
-    ("1.WANPPPConnection.2", "Fiber", "WANPPPConnection:2"),
-])
-def test_default_route_overrides_physical_access(value, physical, expected):
-    client = route_box(value).tr064_client()
-    try:
-        assert resolve_status_call(client, physical) == (expected, "GetInfo")
-    finally:
-        client.close()
-
-
 def test_failed_initial_metadata_is_retried_by_polling_loop(monkeypatch):
     box = route_box()
     path = "/upnp/control/wancommoninterfaceconfig1"
@@ -87,17 +73,6 @@ def test_failed_initial_metadata_is_retried_by_polling_loop(monkeypatch):
         assert handler._wan_status_call == ("WANPPPConnection:1", "GetInfo")
     finally:
         handler.close()
-
-
-@pytest.mark.parametrize("status", [401, 403])
-def test_monitoring_user_without_route_permissions_keeps_collecting(status):
-    box = route_box()
-    box.responders["/upnp/control/layer3forwarding1"] = lambda request: httpx2.Response(status)
-    client = box.tr064_client()
-    try:
-        assert resolve_status_call(client, "DSL") == ("WANPPPConnection:1", "GetInfo")
-    finally:
-        client.close()
 
 
 def test_watcher_detects_pppoe_interruption_over_ethernet():

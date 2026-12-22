@@ -6,7 +6,6 @@
 #
 
 import asyncio
-import hashlib
 import logging
 import math
 import re
@@ -17,6 +16,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import httpx2
+from gillbates_fritzbox_client import LuaLoginChallengeError, login_response
 from gillbates_fritzbox_client.model import FritzBoxLinkTypes
 from gillbates_fritzbox_client.tr064.client import TR064_VERIFY_TLS, TR064Client
 from gillbates_fritzbox_client.tr064.deadline import (
@@ -55,6 +55,7 @@ from gillbates_fritzbox_client.wan_watch import (
     parse_last_error,
     parse_uptime,
 )
+from gillbates_logging import RateLimiter
 
 from app.fritzbox import service_definitions
 from app.fritzbox.config import FritzBoxConfig
@@ -92,8 +93,6 @@ RIGHTS_PROBE_INTERVAL = 900.0
 # Outcome of a TR-064 service query in which every attempted action answered 401.
 UNAUTHORIZED = object()
 
-# Sanity cap for the PBKDF2 iteration counts the box announces in a login challenge.
-MAX_PBKDF2_ITERATIONS = 1_000_000
 # Size caps for Lua responses: the box is untrusted on an unverified channel. The login document is
 # tiny; data endpoints (call list, hosts, logs) may be large but not unbounded.
 MAX_LUA_LOGIN_BYTES = 64 * 1024
@@ -138,9 +137,7 @@ class FritzBoxHandlerBase:
         self.services = []
         self.current_result_list = []
         self.discovery_done = False
-        self._transport_error_log_state = {}
-        # Worker threads log concurrently; the read-modify-write of the throttle state needs a lock.
-        self._transport_error_lock = threading.Lock()
+        self._transport_errors = RateLimiter()
 
     @property
     def auth_failed(self) -> bool:
@@ -226,20 +223,7 @@ class FritzBoxHandlerBase:
         if self.shutting_down:
             log.debug(message, *args)
             return
-        now = time.monotonic()
-        with self._transport_error_lock:
-            last_log, suppressed_count = self._transport_error_log_state.get(key, (0.0, 0))
-            emit = last_log == 0.0 or now - last_log >= interval
-            self._transport_error_log_state[key] = (now, 0) if emit else (last_log, suppressed_count + 1)
-
-        if emit:
-            formatted_message = message % args if args else message
-            if suppressed_count:
-                formatted_message = f"{formatted_message} (suppressed {suppressed_count} repeated message(s))"
-            log.error("%s", formatted_message)
-            return
-
-        log.debug(message, *args)
+        self._transport_errors.warn(log, key, message, *args, interval=interval)
 
     def _report_service_health(self, service, failures_before, result):
         """Escalate a persistent transient failure once, then rate limited; log the recovery once."""
@@ -1008,9 +992,10 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
     def _fetch(session: httpx2.Client, method: str, url: str, max_bytes: int, **kwargs) -> httpx2.Response:
         """Read a response up to ``max_bytes`` decoded bytes within the overall deadline."""
         deadline = RequestDeadline(session.timeout)
+        # A fresh connection per request lets the deadline watchdog reach its socket.
         with deadline, session.stream(
             method, url, timeout=deadline.timeout_for_next_send(session.timeout),
-            extensions={"trace": deadline.trace}, **kwargs
+            headers={"Connection": "close"}, extensions={"trace": deadline.trace}, **kwargs
         ) as response:
             if response.headers.get("content-encoding", "").strip().lower() in ("", "identity"):
                 body = read_bounded(response, max_bytes, deadline)
@@ -1130,14 +1115,15 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
             self._abort_login()
             return
 
-        login_response = self._login_response(challenge, reveal(self.config.password))
-        if login_response is None:
+        try:
+            answer = login_response(challenge, reveal(self.config.password))
+        except LuaLoginChallengeError:
             log.error(f"Unsupported or invalid {self.name} login challenge format")
             return
 
         login_params = {
             "username": self.config.username,
-            "response": login_response,
+            "response": answer,
         }
 
         try:
@@ -1270,46 +1256,6 @@ class FritzBoxLuaHandler(FritzBoxHandlerBase):
             session.close()
         if was_initialized:
             log.info(f"Closed {self.name} connection")
-
-    @staticmethod
-    def _legacy_login_response(challenge: str, password: str) -> str:
-        # AVM mandates MD5; usedforsecurity=False avoids ValueError on FIPS-mode hosts
-        md5 = hashlib.md5(usedforsecurity=False)
-        md5.update(challenge.encode("utf-16le"))
-        md5.update("-".encode("utf-16le"))
-        md5.update(password.encode("utf-16le"))
-        return f"{challenge}-{md5.hexdigest()}"
-
-    @staticmethod
-    def _login_response(challenge: str, password: str) -> str | None:
-        """Answer a legacy (MD5) or PBKDF2 (`2$<iter1>$<salt1>$<iter2>$<salt2>`) challenge.
-
-        Returns None for a malformed or unknown challenge format.
-        """
-        if not challenge.startswith("2$"):
-            if "$" in challenge:
-                return None
-            return FritzBoxLuaHandler._legacy_login_response(challenge, password)
-
-        parts = challenge.split("$")
-        if len(parts) != 5:
-            return None
-
-        try:
-            iterations1, iterations2 = int(parts[1]), int(parts[3])
-            salt1, salt2 = bytes.fromhex(parts[2]), bytes.fromhex(parts[4])
-        except ValueError:
-            return None
-
-        if not (0 < iterations1 <= MAX_PBKDF2_ITERATIONS and 0 < iterations2 <= MAX_PBKDF2_ITERATIONS):
-            return None
-
-        if not salt1 or not salt2:
-            return None
-
-        hash1 = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt1, iterations1)
-        hash2 = hashlib.pbkdf2_hmac("sha256", hash1, salt2, iterations2)
-        return f"{parts[4]}${hash2.hex()}"
 
     def extract_value(self, service, data, metric_name, metric_params, query_timestamp=None, result_list=None):
         if result_list is None:

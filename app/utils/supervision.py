@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 
 from gillbates_watchdog import (
     AlertKind,
+    AlertReason,
     ServiceAlert,
     ServiceSpec,
     ServiceSupervisor,
@@ -39,7 +40,8 @@ class WorkerSupervision:
 
     def __init__(self, log: logging.Logger, *, policy: SupervisionPolicy | None = None) -> None:
         self._log = log
-        self.supervisor = ServiceSupervisor(policy, notifier=self._on_alert)
+        self._policy = policy or SupervisionPolicy()
+        self.supervisor = ServiceSupervisor(self._policy, notifier=self._on_alert)
         self.permanent_failure = asyncio.Event()
         self.permanent_error: PermanentConfigError | None = None
         self._open_incidents: set[str] = set()
@@ -117,9 +119,11 @@ class WorkerSupervision:
             self._log.warning("Background task '%s' crashed (%s); restarting", alert.label, alert.exc_type)
         elif alert.kind is AlertKind.DEGRADED:
             reason = alert.reason.value if alert.reason else "unknown"
-            self._log.error(
-                "Background task '%s' is degraded (%s): restarts continue every 300 s", alert.label, reason
-            )
+            if alert.reason is AlertReason.HANG_NOT_CANCELLABLE:
+                outlook = "the restart is held until the stuck task ends"
+            else:
+                outlook = f"restarts continue every {self._policy.degraded_retry:.0f} s"
+            self._log.error("Background task '%s' is degraded (%s): %s", alert.label, reason, outlook)
         elif alert.kind is AlertKind.RECOVERED:
             # The watchdog also reports the first stable run after start; only a real incident is news.
             level = logging.INFO if alert.service in self._open_incidents else logging.DEBUG

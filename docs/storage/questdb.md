@@ -56,7 +56,8 @@ docker compose -f docker/docker-compose.questdb.yml exec fritzfluxdb fritzflux-c
 docker compose -f docker/docker-compose.questdb.yml exec fritzfluxdb fritzflux-cli list
 ```
 
-`doctor` checks connectivity and reports QuestDB state. `list` shows the metrics table of each FRITZ!Box and its
+`doctor` checks connectivity and reports QuestDB state. It ends with exit code `78` when the QuestDB
+version is not supported or cannot be read. `list` shows the metrics table of each FRITZ!Box and its
 rollup views. Use a table name from `list` for the following commands:
 
 ```bash

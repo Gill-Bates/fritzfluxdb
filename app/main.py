@@ -169,7 +169,7 @@ async def main_async() -> int:
 
     try:
         install_loop_handlers(loop, signal_handler, (signal.SIGHUP, signal.SIGTERM, signal.SIGINT))
-    except (NotImplementedError, RuntimeError, OSError, ValueError) as exc:
+    except (RuntimeError, OSError, ValueError) as exc:
         log.error("Unable to register POSIX signal handlers: %s", exc)
         return 1
 

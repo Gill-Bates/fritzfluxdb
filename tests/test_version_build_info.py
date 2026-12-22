@@ -7,6 +7,7 @@
 
 from pathlib import Path
 
+from app.fritzbox import banner
 from app.fritzbox.banner import print_banner
 from app.utils import version
 
@@ -48,7 +49,7 @@ def test_project_version_comes_from_pyproject(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text('[project]\nversion = "9.8.7"\n', encoding="utf-8")
     monkeypatch.setattr(version, "_PROJECT_ROOT", tmp_path)
     monkeypatch.delenv("APP_HOME", raising=False)
-    monkeypatch.setattr(version, "_pkg_version", lambda _: "installed-version")
+    monkeypatch.setattr("importlib.metadata.version", lambda _: "installed-version")
 
     assert version.read_project_version() == "9.8.7"
 
@@ -56,7 +57,7 @@ def test_project_version_comes_from_pyproject(tmp_path, monkeypatch):
 def test_project_version_falls_back_to_installed_metadata(tmp_path, monkeypatch):
     monkeypatch.setattr(version, "_PROJECT_ROOT", tmp_path)
     monkeypatch.delenv("APP_HOME", raising=False)
-    monkeypatch.setattr(version, "_pkg_version", lambda _: "installed-version")
+    monkeypatch.setattr("importlib.metadata.version", lambda _: "installed-version")
 
     assert version.read_project_version() == "installed-version"
 
@@ -67,7 +68,7 @@ def test_project_version_uses_app_home_for_container_layout(tmp_path, monkeypatc
     (app_home / "pyproject.toml").write_text('[project]\nversion = "4.3.2"\n', encoding="utf-8")
     monkeypatch.setattr(version, "_PROJECT_ROOT", tmp_path / "site-packages")
     monkeypatch.setenv("APP_HOME", str(app_home))
-    monkeypatch.setattr(version, "_pkg_version", lambda _: "installed-version")
+    monkeypatch.setattr("importlib.metadata.version", lambda _: "installed-version")
 
     assert version.read_project_version() == "4.3.2"
 
@@ -78,13 +79,14 @@ def test_startup_banner_shows_tagline_version_build_date_and_copyright(capsys, m
         "gillbates_github_release_checker.release_status",
         lambda running, repo, **_: ReleaseStatus(ReleaseState.CURRENT, repo, running, running),
     )
-    monkeypatch.setattr(version, "GIT_SHA", "bf62099abcdef")
-    monkeypatch.setattr(version, "VERSION_DATE", "2026-12-21")
+    monkeypatch.setattr(banner, "GIT_SHA", "bf62099abcdef")
+    monkeypatch.setattr(banner, "VERSION_DATE", "2026-12-21")
     print_banner()
     lines = [line.strip() for line in capsys.readouterr().out.splitlines() if line.strip()]
-    assert lines[-3:] == [
+    assert lines[-4:] == [
         "Lightweight metrics collector for your FRITZ!Box",
-        f"v{version.VERSION} (bf62099) | built 2026-12-21",
+        f"v{version.VERSION} (bf62099) | by {version.AUTHOR}",
+        "built 2026-12-21",
         f"(C) 2026 {version.AUTHOR} - {version.URL}",
     ]
 

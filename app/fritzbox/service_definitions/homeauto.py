@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from importlib.resources import files
 
 import xmltodict
+from gillbates_fritzbox_client.tr064.exceptions import TR064ProtocolError
+from gillbates_fritzbox_client.tr064.xmlsafe import parse_xml
 
 from app.fritzbox.service_definitions import lua_services
 from app.fritzbox.service_definitions.helpers import response_path, warn_rate_limited
@@ -302,8 +304,11 @@ def prepare_response_data(response):
         content = response.content
 
     MAX_RESPONSE_BYTES = 2_000_000
-    if len(content) > MAX_RESPONSE_BYTES:
-        raise ValueError(f"home automation response too large: {len(content)} bytes")
+    # The package enforces size, DTD, depth and element limits; xmltodict only builds the mapping.
+    try:
+        parse_xml(content, max_bytes=MAX_RESPONSE_BYTES)
+    except TR064ProtocolError as exc:
+        raise ValueError(f"invalid home automation XML response: {exc}") from exc
 
     try:
         parsed = xmltodict.parse(content, force_list=("device",), disable_entities=True)

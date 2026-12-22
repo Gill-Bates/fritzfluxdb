@@ -1,5 +1,14 @@
 ## [v2.1.1] - 2026-xx-xx
 
+- ``Changed`` Repeated FRITZ!Box connection errors are logged at `WARNING` instead of `ERROR` and no longer show a count of suppressed messages. Adjust log alerts that match on `ERROR`.
+- ``Changed`` `fritzflux-cli doctor` stops with exit code `78` when the QuestDB version cannot be read, as the daemon already does, and shows only the version number.
+- ``Changed`` The startup banner shows the build date on its own line.
+- ``Fix`` FRITZ!Box login: passwords with characters outside Latin-1 (for example `€`) now work with the older MD5 login.
+- ``Fix`` A FRITZ!Box web request that hangs on a reused connection is now ended by the request deadline.
+- ``Fix`` QuestDB: all server errors (HTTP 5xx) are now retried as temporary failures and respect the wait time the server asks for.
+- ``Fix`` InfluxDB: a measurement with a backslash inside a tag name is written instead of dropped.
+- ``Fix`` The log no longer announces further restarts for a background task that is stuck and cannot be restarted.
+- ``Security`` Home automation responses are checked for forbidden or excessive XML before they are processed, and FRITZ!Box login challenges are validated more strictly.
 
 <details markdown="1">
 <summary>Previous versions...</summary>

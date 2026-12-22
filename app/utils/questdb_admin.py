@@ -16,6 +16,7 @@ import re
 import signal
 import sys
 from argparse import RawDescriptionHelpFormatter
+from collections.abc import Awaitable
 from datetime import date
 from pathlib import Path
 
@@ -27,7 +28,6 @@ from gillbates_questdb_client import (
     QuestDBError,
     QuestDBQueryError,
     format_exception,
-    parse_version,
     quote_ident,
     quote_literal,
 )
@@ -87,10 +87,10 @@ class QuestDBAdmin:
     async def __aexit__(self, *_):
         await self.questdb.aclose()
 
-    async def query(self, sql: str) -> list[list]:
-        """Run one statement; the single place where package errors become admin errors (78 vs 1)."""
+    async def _call[T](self, request: Awaitable[T]) -> T:
+        """The single place where package errors become admin errors (78 vs 1)."""
         try:
-            return await self.questdb.execute(sql)
+            return await request
         except QuestDBConfigError as exc:
             raise AdminConfigError(str(exc)) from exc
         except QuestDBQueryError as exc:
@@ -98,14 +98,17 @@ class QuestDBAdmin:
         except (httpx2.HTTPError, QuestDBError) as exc:
             raise AdminError(f"QuestDB request failed: {format_exception(exc)}") from exc
 
+    async def query(self, sql: str) -> list[list]:
+        return await self._call(self.questdb.execute(sql))
+
+    async def version(self) -> str:
+        """Server version; unreadable or older than the daemon supports is a configuration error."""
+        return await self._call(self.questdb.fetch_version())
+
     async def current_ids(self, names: list[str]) -> dict[str, object]:
         """QuestDB ids of the named tables or views right now; None for a missing object."""
-        try:
-            return await self.questdb.table_ids(names)
-        except QuestDBConfigError as exc:
-            raise AdminConfigError(str(exc)) from exc
-        except (httpx2.HTTPError, QuestDBError) as exc:
-            raise AdminError(f"QuestDB request failed: {format_exception(exc)}") from exc
+        return await self._call(self.questdb.table_ids(names))
+
     async def is_fritzfluxdb_table(self, table: str) -> bool:
         """Check the table schema as a supplement to the ownership record.
 
@@ -166,12 +169,7 @@ class QuestDBAdmin:
 
     async def partitions(self, table: str) -> list[tuple[str, str, int]]:
         await self.require_box(table)
-        try:
-            return await self.questdb.partitions(table)
-        except QuestDBConfigError as exc:
-            raise AdminConfigError(str(exc)) from exc
-        except (httpx2.HTTPError, QuestDBError) as exc:
-            raise AdminError(f"QuestDB request failed: {format_exception(exc)}") from exc
+        return await self._call(self.questdb.partitions(table))
 
 
 def _partial_failure(exc: AdminError, done: list[str], remaining: list[str]) -> AdminError:
@@ -320,9 +318,8 @@ def _parser() -> argparse.ArgumentParser:
 async def _run(args: argparse.Namespace, admin: QuestDBAdmin) -> None:
     if args.command in {"doctor", "list"}:
         if args.command == "doctor":
-            build = await admin.query("SELECT build();")
-            print(f"{'QuestDB connection':<23} OK ({build[0][0] if build and build[0] else 'version unknown'})")
-            _require_supported_version(build)
+            version = await admin.version()
+            print(f"{'QuestDB connection':<23} OK ({version})")
             try:
                 parameters = await admin.query(
                     "(SHOW PARAMETERS) WHERE property_path = 'http.security.readonly';"
@@ -488,20 +485,6 @@ async def _run(args: argparse.Namespace, admin: QuestDBAdmin) -> None:
         for name in selected:
             await admin.query(f"REFRESH MATERIALIZED VIEW {quote_ident(name)} {suffix};")
         print("Refresh queued; check `list` for asynchronous completion")
-
-
-def _require_supported_version(build: list[list]) -> None:
-    """Raise AdminConfigError for a QuestDB older than the daemon supports; an unreadable build() is skipped."""
-    if not build or not build[0]:
-        return
-    version = parse_version(build[0][0])
-    if version is None:
-        return
-    major = version[0]
-    if major < QUESTDB_MINIMUM_MAJOR_VERSION:
-        raise AdminConfigError(
-            f"QuestDB {major} is not supported; version {QUESTDB_MINIMUM_MAJOR_VERSION} or newer is required"
-        )
 
 
 def _require_managed_views(table: str, views: list[tuple]) -> None:

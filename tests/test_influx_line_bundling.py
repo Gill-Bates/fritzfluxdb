@@ -137,7 +137,7 @@ def test_influx_unrepresentable_trailing_backslash_does_not_poison_the_batch(ver
     ])
     assert len(lines) == 1
     assert [m.name for m in valid] == ["other"]
-    assert "ending with a backslash" in caplog.text
+    assert "backslash that line protocol cannot represent" in caplog.text
     assert "private" not in caplog.text
 
 
@@ -385,7 +385,7 @@ def test_unwritable_values_are_dropped_with_one_warning_per_metric(caplog, monke
     assert "64-bit range" in caplog.text
 
 
-# InfluxDB lines are escaped and formatted by gillbates-influxdb-client; the QuestDB flavor stays local.
+# InfluxDB lines are escaped and formatted by gillbates-influxdb-client; the QuestDB flavor by gillbates-questdb-client.
 
 @pytest.mark.parametrize("version", [1, 2])
 def test_influx_keeps_tag_backslashes_literal_where_questdb_doubles_them(version):

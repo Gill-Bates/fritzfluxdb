@@ -27,11 +27,11 @@ urls = { Homepage = "https://github.com/Gill-Bates/fritzfluxdb" }
 dependencies = [
     "gillbates-fritzbox-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-fritzbox-client-v0.5.0#subdirectory=packages/fritzbox-client",
     "gillbates-github-release-checker @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-github-release-checker-v0.3.0#subdirectory=packages/github-release-checker",
-    "gillbates-influxdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-influxdb-client-v0.17.0#subdirectory=packages/influxdb-client", # subdirectory=packages/influxdb-client
-    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.0#subdirectory=packages/logging", # subdirectory=packages/logging
-    "gillbates-questdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-questdb-client-v0.21.0#subdirectory=packages/questdb-client", # subdirectory=packages/questdb-client
-    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.15.1#subdirectory=packages/shutdown-handler", # subdirectory=packages/shutdown-handler
-    "gillbates-watchdog @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-watchdog-v0.1.0#subdirectory=packages/watchdog", # subdirectory=packages/watchdog
+    "gillbates-influxdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-influxdb-client-v0.17.0#subdirectory=packages/influxdb-client",
+    "gillbates-logging @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-logging-v0.17.0#subdirectory=packages/logging",
+    "gillbates-questdb-client @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-questdb-client-v0.21.1#subdirectory=packages/questdb-client",
+    "gillbates-shutdown-handler @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-shutdown-handler-v0.15.1#subdirectory=packages/shutdown-handler",
+    "gillbates-watchdog @ git+https://github.com/Gill-Bates/python-libraries.git@gillbates-watchdog-v0.1.0#subdirectory=packages/watchdog",
     "httpx2==2.18.1",
     "pydantic==2.14.4",
     "xmltodict==1.1.1",
@@ -42,12 +42,10 @@ fritzflux-cli = "app.utils.questdb_admin:main"
 
 [project.optional-dependencies]
 dev = [
-    "packaging==26.4",
     "pytest==9.2.0",
     "pytest-randomly==5.1.0",
     "pytest-xdist==3.9.0",
     "ruff==0.17.8",
-    "tomlkit==0.15.3",
 ]
 docs = [
     "zensical==0.1.7",

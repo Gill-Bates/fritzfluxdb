@@ -19,7 +19,6 @@ from logging import LogRecord
 import httpx2
 from gillbates_influxdb_client import (
     NO_RETRY,
-    RETRYABLE_STATUS_CODES,
     AsyncInfluxDBClient,
     InfluxDBConfigError,
     InfluxDBError,
@@ -29,10 +28,12 @@ from gillbates_influxdb_client import (
     InfluxDBWriteError,
     WritePrecision,
     escape_field_key,
-    escape_measurement,
-    escape_tag,
+    escape_line_breaks,
     format_field,
     format_line,
+    validate_field_key,
+    validate_measurement,
+    validate_tags,
 )
 from gillbates_influxdb_client import InfluxDBConfig as InfluxClientConfig
 from gillbates_questdb_client import (
@@ -51,6 +52,7 @@ from gillbates_questdb_client import (
     db_ttl_days,
     format_exception,
     is_permanent_failure,
+    join_questdb_line,
     quote_ident,
     quote_literal,
 )
@@ -115,6 +117,7 @@ class _WriteFailure:
 
     status_code: int
     body: str
+    retryable: bool = False
     retry_after: float | None = None
     retention_drop: bool = False
     payload_rejected: bool = False
@@ -1203,7 +1206,7 @@ class InfluxHandler:
 
             valid_measurements.append(measurement)
 
-        data_lines = [f"{series} {','.join(fields.values())} {timestamp}" for series, timestamp, fields in lines]
+        data_lines = [join_questdb_line(series, fields.values(), timestamp) for series, timestamp, fields in lines]
         return data_lines, valid_measurements
 
     def _bundle_influx(self, measurements: list) -> tuple[list[str], list[FritzMeasurement]]:
@@ -1219,11 +1222,8 @@ class InfluxHandler:
                 continue
             if isinstance(value, str):
                 # Line breaks stay visible as the two characters \n and \r, as stored before.
-                value = value.replace("\r", "\\r").replace("\n", "\\n")
-            try:
-                # The same checks the final line gets: field key escaping, leading tab, backslash rules.
-                format_line("m", {}, {field_name: 0})
-            except ValueError:
+                value = escape_line_breaks(value)
+            if validate_field_key(field_name):
                 log.error("Dropping %s measurement '%s': the field name cannot be written", self.name, field_name)
                 continue
             try:
@@ -1238,11 +1238,7 @@ class InfluxHandler:
             if tags is None:
                 continue
             table_name = measurement.measurement if measurement.measurement is not None else self.config.measurement_name
-            try:
-                escape_measurement(table_name)
-                if not table_name:
-                    raise ValueError("empty measurement name")
-            except ValueError:
+            if validate_measurement(table_name):
                 log.error("Dropping %s measurement '%s': its measurement name cannot be written", self.name, field_name)
                 continue
             timestamp = (measurement.line_protocol_timestamp() * 1_000_000_000
@@ -1277,21 +1273,14 @@ class InfluxHandler:
             str(k): str(v) for k, v in measurement.tags.items()
             if k not in exclude and v is not None and str(v) != ""
         }
-        problem = None
-        for key, value in tags.items():
-            if "\r" in key or "\n" in key or "\r" in value or "\n" in value or not key or "\\" in key:
-                problem = "a tag contains a line break, is empty or has a backslash in its key"
-            elif value.endswith("\\"):
-                problem = "InfluxDB cannot represent a tag value ending with a backslash"
-            else:
-                try:
-                    escape_tag(key)
-                    escape_tag(value)
-                except ValueError:
-                    problem = "InfluxDB cannot represent a backslash before a separator in a tag"
-            if problem:
-                log.error("Dropping %s measurement '%s': %s", self.name, measurement.name, problem)
-                return None
+        # Stricter than the package, which would write a line break as a space and so change the series.
+        if any("\r" in text or "\n" in text for pair in tags.items() for text in pair):
+            problem = "a tag contains a line break"
+        else:
+            problem = validate_tags(tags)
+        if problem:
+            log.error("Dropping %s measurement '%s': %s", self.name, measurement.name, problem)
+            return None
         return tags
 
     @staticmethod
@@ -1427,14 +1416,14 @@ class InfluxHandler:
                 self._note_connection_lost(exc)
                 await self._close_client()
             else:
-                failure = _WriteFailure(exc.status_code, exc.body, exc.retry_after)
+                failure = _WriteFailure(exc.status_code, exc.body, retryable=True, retry_after=exc.retry_after)
         except InfluxDBWriteError as exc:
             failure = _WriteFailure(
                 exc.status_code or 0, exc.body,
                 retention_drop=exc.retention_drop, payload_rejected=exc.payload_rejected,
             )
         except QuestDBWriteError as exc:
-            failure = _WriteFailure(exc.status_code, exc.body, exc.retry_after)
+            failure = _WriteFailure(exc.status_code, exc.body, retryable=exc.transient, retry_after=exc.retry_after)
         except httpx2.HTTPError as exc:
             self._note_connection_lost(exc)
             await self._close_client()
@@ -1540,7 +1529,7 @@ class InfluxHandler:
                 )
                 self.set_num_current_measurements_to_write(new_batch)
                 self._double_retry_interval()
-        elif status in RETRYABLE_STATUS_CODES:
+        elif failure.retryable:
             if failure.retry_after is not None:
                 self.current_retry_interval = int(min(failure.retry_after, self.max_retry_interval))
             else:
