@@ -144,10 +144,8 @@ def trivy_image_scan(workflow: str) -> dict[str, str]:
     return found
 
 
-def test_trivy_image_policy_is_identical_in_release_and_rescan():
+def test_trivy_image_policy_of_the_release_scan():
     release = trivy_image_scan("docker-build.yml")
-    rescan = trivy_image_scan("security.yml")
-    assert release == rescan
     assert release["scanners"] == "vuln"
     assert release["vuln-type"] == "os,library"
 

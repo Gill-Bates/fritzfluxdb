@@ -155,10 +155,8 @@ a single-platform or `push=false` run builds and scans only.
 | `ci.yml` | Every branch push, pull requests to `main`, manual, and as release gate | Jobs `manifest`, `workflows` (actionlint, shellcheck), `zizmor`, `container` (Dockerfile and shell scripts), `wheels` (builds and checks the `gillbates-*` wheels once per architecture), `check (ruff)`, `check (pytest)`, and `source-scan` (Trivy secrets and misconfiguration). |
 | `docker-build.yml` | Tag `v*`, manual | The release flow above. |
 | `docs-build.yml` | Docs changes on `main` and in pull requests, manual, after a release | Jobs `build`, `security-scan` (Trivy over the frozen docs dependencies), and `deploy` to GitHub Pages (from `main`, or from another branch through a manual run with the `deploy` input). |
-| `security.yml` | Manual | Resolves the newest stable release on Docker Hub and rescans both platform digests with Trivy. |
 
-`ruff` and `pytest` run as two parallel entries of the matrix job `check`. A failed rescan
-opens or updates one tracking issue instead of one issue per run. Every job starts with a checkout
+`ruff` and `pytest` run as two parallel entries of the matrix job `check`. Every job starts with a checkout
 and then `.github/scripts/ci_job_setup.py`, which prints the runner banner and points the temporary
 directories at the job temp directory. The helper lives in the repository, so the checkout is the
 only step that runs before the banner. The banner installs the latest `psutil`
@@ -169,11 +167,10 @@ wheel, deliberately unpinned, into the job temp directory to list the private ad
 | `.github/scripts/ci_job_setup.py` | All jobs | Runner banner and temporary directory setup. |
 | `.github/scripts/create-release.js` | `create-release` | Replaces the GitHub Release and checks its assets. |
 | `tools/release_meta.py` | `meta` | Build plan, version, tag, and `main` ancestry checks. |
-| `tools/release_publish.py` | `build`, `create-manifest`, `security.yml` | Digest handling, index assembly, version tag and `latest` writes, and digest resolution. |
-| `tools/release_newest.py` | `cleanup-arch-tags`, `cleanup-dockerhub-tags`, `security.yml` | Lists Docker Hub tags, finds the newest stable version, deletes declared architecture tags (`delete --intents-dir`), and older releases (`prune`). |
+| `tools/release_publish.py` | `build`, `create-manifest` | Digest handling, index assembly, and version tag and `latest` writes. |
+| `tools/release_newest.py` | `cleanup-arch-tags`, `cleanup-dockerhub-tags` | Lists Docker Hub tags, finds the newest stable version, deletes declared architecture tags (`delete --intents-dir`), and older releases (`prune`). |
 | `tools/prune_replaced.py` | `registry-snapshot`, `prune-replaced` | Records the digests the tags reach (`snapshot`) and deletes those no tag reaches any more (`prune`). |
-| `tools/trivy_report.py` | `ci.yml`, `docker-build.yml`, `docs-build.yml`, `security.yml` | Evaluates a Trivy JSON report and proves the expected scan coverage. |
-| `tools/failure_issue.py` | `security.yml` | Opens or updates the tracking issue of a failed run. |
+| `tools/trivy_report.py` | `ci.yml`, `docker-build.yml`, `docs-build.yml` | Evaluates a Trivy JSON report and proves the expected scan coverage. |
 | `tools/private_wheels.py` | `docker/Dockerfile.wheels`, `ci.yml`, `docker/Dockerfile`, `docker-build.yml` | Locked requirements of the `gillbates-*` packages, expected set for the shared checker, `SHA256SUMS` seal and verification of the artifact, import check of the image. |
 | `tools/pyproject-deps.py` | `docs-build.yml` | Prints a dependency group of `pyproject.toml` as a requirements list. |
 
@@ -243,7 +240,7 @@ to manage the router remotely. The service definitions are in
 | `app/utils/` | Part of the `app` package: command-line parsing (`cli_parser`), configuration loading (`configparser`), validated configuration models (`settings`, pydantic), logging (`log`), version and build metadata (`version`), shared helpers (`common`), measurement primitives (`measurement`), and the `fritzflux-cli` QuestDB admin tool (`questdb_admin`). |
 | `docker/entrypoint.sh` | Watchdog, restart backoff, signal forwarding, and exit handling. |
 | `utils/` (repository root) | Not importable code: backend-specific Grafana dashboard JSON files (`utils/grafana/`) and the QuestDB server configuration example (`utils/questdb/`). |
-| `tools/` | Scripts that run in CI and during development, such as the release, Trivy report, and failure-issue tools. See [Contributing](#ci-workflows-and-scripts). |
+| `tools/` | Scripts that run in CI and during development, such as the release and Trivy report tools. See [Contributing](#ci-workflows-and-scripts). |
 | `.github/` | Workflows, the job setup helper, the release-notes script, and the zizmor configuration. |
 | `tests/` | pytest suite for the `app` package (configuration, FRITZ!Box handlers, storage, shutdown, `fritzflux-cli`) and for the scripts in `tools/` and `.github/scripts/`. |
 

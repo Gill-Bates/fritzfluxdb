@@ -55,11 +55,10 @@ zizmor --no-progress --format=github .github/workflows
 | `ci.yml` | Gate on branch pushes and PRs to `main`, also called by the release: `manifest`, `workflows` (actionlint), `zizmor`, `container`, `wheels` (once per architecture), `check` (matrix: `ruff` and `pytest` in parallel, installing those wheels), `source-scan` (mandatory Trivy secret and misconfiguration scanning). |
 | `docker-build.yml` | Tag `v*` or manual dispatch. `meta` → `lint-test` (calls `ci.yml`) and `registry-snapshot` → `build` (starts only after `lint-test` passed) (per architecture: downloads the wheels of that run, smoke test, mandatory Trivy scan of the recorded image ID, fragment push after an ID check) → `create-manifest` (waits for `build` and `lint-test`; version tag, replaced on rebuild; `latest` only for the newest stable) → `attest` → `cleanup-arch-tags` (always) → `cleanup-dockerhub-tags` (deletes older releases) → `create-release` (replaces the release) → `prune-replaced` (deletes replaced untagged objects). Docker Hub keeps only the newest release; `DOCKERHUB_TOKEN` needs Read, Write and Delete. |
 | `docs-build.yml` | Zensical build (`zensical.toml` at the repository root), link check, dependency scan (Trivy), deploy to GitHub Pages from `main` (another branch only by manual dispatch with `deploy`); PRs never deploy. Also runs after a successful `v*` tag run of `docker-build.yml`. |
-| `security.yml` | Manual Trivy rescan of the newest stable published release per platform digest; the verdict derives from the complete report, and a failed run opens or updates a tracking issue. |
 
 - Every job with `steps:` starts with checkout and then `python3 .github/scripts/ci_job_setup.py` (runner banner, temporary directories on `RUNNER_TEMP`). Jobs that call a reusable workflow use the called workflow's setup steps.
 - No `${{ }}` expressions inside a `run:` or `script:` body: pass values through `env:`.
-- Calling scripts live in `.github/scripts/` and `tools/` (`release_*.py`, `prune_replaced.py`, `trivy_report.py`, `install_trivy.py`, `failure_issue.py`, `ci_output.py`). Logic involving branches or parsing belongs there, with tests, not inline in workflows.
+- Calling scripts live in `.github/scripts/` and `tools/` (`release_*.py`, `prune_replaced.py`, `trivy_report.py`, `install_trivy.py`, `ci_output.py`). Logic involving branches or parsing belongs there, with tests, not inline in workflows.
 - Never start a release from an agent: no tag pushes, manual `docker-build.yml` dispatch, or changes to repository secrets or environment settings without explicit maintainer authorization.
 
 ## Build and release artifacts
@@ -69,8 +68,7 @@ image once per target platform. Smoke-test and scan that image in the local Dock
 its image ID before pushing, and build the multi-arch index from the platform digests returned by
 the pushes. Attach attestations to the published digest. Use the scanner supplied by a reviewed,
 SHA-pinned Trivy action, or a release CLI verified by checksum or signature. Retain the full
-vulnerability report before filtering the blocking verdict. There is no scheduled scan;
-a manual rescan scans the published platform digests.
+vulnerability report before filtering the blocking verdict. There is no scheduled scan.
 
 Use the `python` compiled-distributions, `docker`, and `ci-pipelines` rules for `gillbates-*`.
 Build the stripped Cython wheels once per run, source revision, target platform and Python ABI.

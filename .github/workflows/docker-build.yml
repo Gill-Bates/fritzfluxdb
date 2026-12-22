@@ -4,8 +4,7 @@
 #   architectures after the ci.yml gate, write the multi-arch index to the
 #   version tag (replacing a previous build) and latest, attest it, delete fragment
 #   tags and older releases, replace the GitHub Release, then prune replaced objects.
-# Related: ci.yml (release gate), docs-build.yml (rebuilds after a release),
-#   security.yml (rescans the published image).
+# Related: ci.yml (release gate), docs-build.yml (rebuilds after a release).
 #
 
 name: Build & Push Docker Image

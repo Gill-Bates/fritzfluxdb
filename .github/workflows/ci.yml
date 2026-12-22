@@ -3,7 +3,7 @@
 # Purpose: PR and push gate (lint, tests, manifest invariants, Dockerfile and workflow
 #   checks, source scan, the one build of the gillbates wheels). docker-build.yml calls it as
 #   the release gate and builds its images from the wheels of that run.
-# Related: docker-build.yml (release), docs-build.yml (Pages), security.yml (image rescan).
+# Related: docker-build.yml (release), docs-build.yml (Pages).
 #
 
 name: Lint & Test
