@@ -28,7 +28,7 @@ explicit port is set. Port `443` also implies TLS.
 | Dashboards | `influx1_dashboards/` | `influx2_dashboards/` | `questdb_dashboards/` |
 | Write precision | `ns` | `ns` | `s` |
 | Metrics | Measurement `fritzbox_<serial>` | Same as v1 | Table `fritzbox_<serial>_metrics`, see [QuestDB](questdb.md#table-names) |
-| Log and call entries | Metrics measurement; sub-second offset from the entry `uid` | Same as v1 | Table `fritzbox_<serial>_events` with DEDUP, see [QuestDB](questdb.md#deduplication-of-log-and-call-entries) |
+| Log and call entries, public IP and speedtest events | Metrics measurement; sub-second offset from the entry `uid` | Same as v1 | Table `fritzbox_<serial>_events` with DEDUP, see [QuestDB](questdb.md#deduplication-of-log-and-call-entries) |
 | Retention | Configure in InfluxDB | Configure in InfluxDB | `QUESTDB_DATA_RETENTION_DAYS`, optional [downsampling](questdb.md#downsampling) |
 | `fritzflux-cli` | No | No | Yes |
 

@@ -13,7 +13,8 @@ hide:
 fritzFluxDB is a lightweight, container-friendly daemon that collects metrics from a
 FRITZ!Box and writes them to InfluxDB v1, InfluxDB v2, or QuestDB. It also exposes call logs,
 router logs, VPN data, network hosts, connection information, system statistics, and supported
-smart-home metrics to the selected time-series backend.
+smart-home metrics to the selected time-series backend. It also records public IP changes and
+speedtest results.
 </p>
 
 [Get started](getting-started/installation.md){ .md-button .md-button--primary }

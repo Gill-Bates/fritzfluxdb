@@ -82,8 +82,8 @@ See [Public IP and speedtest](data-model.md#public-ip-and-speedtest). The INI se
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PUBLIC_IP_ENABLED` | `true` | Log and store changes of the public address. |
-| `SPEEDTEST_ENABLED` | `true` | Run speedtests. |
-| `SPEEDTEST_MAX_INTERVAL_HOURS` | `24` | Longest time between two speedtests, `1` to `24` hours. |
+| `SPEEDTEST_ENABLED` | `true` | Run speedtests. Each run uses bandwidth on your line. |
+| `SPEEDTEST_MAX_INTERVAL_HOURS` | `24` | Longest time between two successful speedtests, `1` to `24` hours. |
 
 ## Validation
 

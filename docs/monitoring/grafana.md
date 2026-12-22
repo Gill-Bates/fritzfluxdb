@@ -28,7 +28,8 @@ The QuestDB dashboards read the tables `fritzbox_<serial>_metrics` and
 
 - System: CPU, memory, uptime, temperatures, connection, traffic and speedtest. The Speedtest section
   shows download, upload, ping, jitter, time, server and trigger of the last run, and the history of
-  bandwidth and latency. Its panels always cover the last 7 days, as their header says.
+  bandwidth and latency. Its panels always cover the last 7 days, as their header says. If they are empty,
+  see [Speedtest results are missing](troubleshooting.md#speedtest-results-are-missing).
 - Call logs: incoming and outgoing telephone entries.
 - Router logs: FRITZ!Box log entries grouped by log type.
 - Home automation: supported temperature, heating, battery, and device-state metrics.

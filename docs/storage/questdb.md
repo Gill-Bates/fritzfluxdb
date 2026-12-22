@@ -15,7 +15,7 @@ QUESTDB_TLS_ENABLED=true
 ## Table names
 Once the FRITZ!Box serial is known, fritzfluxdb writes two tables per FRITZ!Box:
 `fritzbox_<serial>_metrics` for metrics, for example `fritzbox_50E63634FEA8_metrics`, and
-`fritzbox_<serial>_events` for router log and call entries. `<serial>` is the serial with every
+`fritzbox_<serial>_events` for router log and call entries, public IP changes and speedtest results. `<serial>` is the serial with every
 character other than `A-Za-z0-9_` replaced by `_`. `QUESTDB_MEASUREMENT_NAME` names the tables
 `<name>_metrics` and `<name>_events` only while no serial is available. The rollup views are named
 `fritzbox_<serial>_metrics_rollup_<interval>_gNN_v2`.
@@ -129,41 +129,22 @@ Retention behavior in detail:
 Raw polling and ingestion are unchanged; QuestDB maintains the rollup through materialized views
 and applies their TTL server-side.
 
-QuestDB's `/exec` endpoint accepts GET only (POST answers 405), so every statement travels in the
-URL. To keep it short regardless of how many metrics exist, the rollup is split into up to 16 views
-per box table and interval, named `<table>_rollup_<interval>_gNN_v2` (`<table>` is the metrics table), for example
-`fritzbox_50E63634FEA8_metrics_rollup_1m_g04_v2`. Each gauge or counter column belongs to the group
-`crc32(column name) % 16`; the assignment never changes, so new metrics do not move existing ones.
-Groups without a column get no view. A gauge keeps `_sum` and `_count` (the dashboards compute the
-average), a counter keeps `_last`. A statement is about 0.5 to 1.1 kB today (67 gauge and counter columns in 16 groups). One above
-8,000 bytes is not sent and is logged as an error with the view name.
+The rollup is split into up to 16 materialized views per box table and interval, named
+`<table>_rollup_<interval>_gNN_v2` (`<table>` is the metrics table), for example
+`fritzbox_50E63634FEA8_metrics_rollup_1m_g04_v2`. `NN` is `crc32(column name) % 16`, so a column
+always stays in the same view. A gauge is stored as `<column>_sum` and `<column>_count` (average =
+sum / count), a counter as `<column>_last`. State, text and event columns are not rolled up, so
+public IP and speedtest events keep full resolution. Views keep `QUESTDB_DATA_RETENTION_DAYS`
+(see [TTL](#ttl)); the shorter raw TTL of a profile applies only after every view has caught up. A view that cannot be
+created is logged as an error with its name.
 
-The tool attempts each missing group view. The shared retention engine sets view
-TTLs and applies the shorter raw TTL after every group has caught up with the
-base table. An incomplete group view keeps the raw TTL in force while the tool
-waits for the schema to match. A size rejection stops retries until the next start.
+Upgrading from an earlier release creates the version 2 views and keeps the previous ones under
+their existing names. The new views fill from the raw rows still available in QuestDB. Existing
+rollup-only history remains in the previous views.
 
-The dashboards read each metric from its group view and merge panels that mix groups on the time
-column. Retention (TTL) applies to every group view.
-Every gauge and counter column is in its group view even when no dashboard reads it. State, text
-and event columns are not rolled up.
-
-!!! info "Schema contract"
-    The group count (16), the hash (CRC32 of the column name) and the schema version (`_v2`) are a
-    fixed contract (`app/influxdb/config.py`, pinned by a test). Columns are never re-hashed within a
-    schema version. The 8,000-byte limit counts the whole request target (`/exec?query=...`). An oversized
-    group is rejected with an error instead of split, because splitting would change which view
-    holds a column. Today the largest group leaves more than 6 kB of reserve.
-
-Upgrading creates the version 2 group views and keeps the previous versions under
-their existing names. The new views fill from the raw rows still available in
-QuestDB. Existing rollup-only history remains in the previous views.
-
-**Cost of the group views** (QuestDB 10.2.0 in Docker, 24 h at 1-minute resolution, 67 real
-gauge and counter columns, one box): create and initial refresh about 4.7 s, refresh delay after an
-insert about 0.16 s, container memory about 650 MiB, and about 4.7 GB apparent disk size of the
-views. The disk figure is the preallocated size reported by `table_storage()`, not the data volume;
-each view repeats the dimension columns.
+The views need memory and disk space in QuestDB. In a test with one box, 24 hours of data and
+QuestDB 10.2.0 in Docker, the container used about 650 MiB of memory, and QuestDB reported about
+4.7 GB preallocated disk size for the views (not the data volume).
 
 !!! note "A metric that appears later"
     `CREATE ... IF NOT EXISTS` never changes an existing view. A column that is added to the base
@@ -196,13 +177,6 @@ aggregates per gauge (`_sum` and `_count`; the average is `_sum / _count`), so i
     5-minute figure (about 3.8 MiB per day) is extrapolated from the bucket ratio, not measured.
     Your volume scales with the number of active services, smart home devices and VPN users, so
     treat the table as an order of magnitude.
-
-### Provisioning order
-
-The active profile is published to the append-only status table only after the rollup exists, is
-reported valid and current, and the raw TTL has been applied and read back. Grafana routes on that
-status, so the `raw_days` it reads always matches the TTL QuestDB enforces. If the raw TTL cannot be
-established, no active status is published and the previous state remains in effect.
 
 ### TTL ownership
 
@@ -250,7 +224,7 @@ is network and write load, not storage.
 | Identical log lines | A log message has no id in the FRITZ!Box: identical text in the same second is stored once. |
 | Edited calls | The call `uid` hashes the whole CSV row; a later change of name or duration creates a second row. |
 | Retries | A write that failed is repeated with the same rows and stays idempotent. |
-| InfluxDB offset collisions | The offset is a 48-bit hash reduced to 10^9 values. Two different events of the same `box`/`log_type` and second collide with a probability of about n^2/(2*10^9) for n events in that second (below 10^-5 for 100 events); the later one overwrites the earlier one. |
+| InfluxDB offset collisions | Very rarely, two different entries of the same type in the same second get the same offset (below 10^-5 for 100 entries); the later one overwrites the earlier one. |
 
 Logs and call logs follow the retention above. Current snapshots and state histories stay in the
 metrics table and are never downsampled, so their history ends with the raw window: `high` leaves

@@ -42,6 +42,29 @@ reachability, TLS, authentication, or capacity problems. Persistent failures can
 bounded buffer and drop the oldest data. Retry rules are listed in
 [InfluxDB](../storage/influxdb.md#retention-and-writes).
 
+## Speedtest results are missing
+
+A speedtest runs only while `SPEEDTEST_ENABLED` is `true` (default) and the FRITZ!Box reports the
+line as up. The host or container needs outbound HTTPS access to the LibreSpeed server list and its
+servers. A successful run logs `Speedtest (<trigger>): download ...`.
+
+| Log message | Meaning and action |
+| --- | --- |
+| `Speedtest failed: librespeed-cli not found in trusted locations` | Only outside the container image: install `librespeed-cli` in `/usr/bin` or `/usr/local/bin`, not writable by group or others, or set `SPEEDTEST_ENABLED=false`. |
+| `Speedtest failed: librespeed-cli exited with code <n>` or `... process timeout` | Check outbound HTTPS, DNS and proxy or firewall rules. |
+| `Speedtest failed: Incomplete speed measurement ...` | The server returned no usable result. The next attempt follows automatically. |
+| `Speedtest postponed: ...` | Another run is active or has just finished. No action is needed. |
+
+A failed or postponed run is repeated after 15 minutes or after the next reconnect. The dashboard
+panels show the last 7 days, so they stay empty without a successful run in that time.
+
+## Public address is missing or out of date
+
+The daemon asks public echo services over HTTPS and DNS; outbound access to them is required.
+Failures are logged as `WARNING`, and the last known address is kept. A change that the FRITZ!Box
+does not report is noticed only after the next reconnect or restart. Docker networks without an
+IPv6 route report IPv4 only. See [Public IP and speedtest](../configuration/data-model.md#public-ip-and-speedtest).
+
 ## Grafana shows no data
 
 Confirm the datasource type and UID mapping, then use the actual serial-derived measurement name.

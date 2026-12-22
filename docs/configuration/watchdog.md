@@ -1,6 +1,6 @@
 # Docker watchdog
 
-The image entrypoint (`docker/entrypoint.sh`) supervises the daemon. Its reaction depends on the
+A watchdog in the container image supervises the daemon. Its reaction depends on the
 daemon's exit status:
 
 | Daemon exit status | Watchdog reaction |
@@ -19,11 +19,14 @@ daemon's exit status:
 | `WATCHDOG_BACKOFF_RESET_AFTER` | `3600` | Stable runtime in seconds before counters reset; max `604800`. |
 | `WATCHDOG_SHUTDOWN_TIMEOUT` | `35` | Grace period before SIGKILL; max `300`. |
 
-All values must be positive integers (`0`, `00`, ... are rejected; leading zeros are read as
-decimal). The daemon needs up to 25 seconds to shut down (5 s for in-flight FRITZ!Box requests, 10 s to
+All values must be positive integers up to the maximum (`0`, `00`, ... are rejected; leading zeros are read as
+decimal). An invalid value stops the container with exit status `2`. The daemon needs up to 25 seconds to shut down (5 s for in-flight FRITZ!Box requests, 10 s to
 drain the queue, 10 s for the final database flush) plus a 5 second reserve, so keep the shutdown
 timeout above 30 and the Compose `stop_grace_period` (40 s) above the shutdown timeout. If the initial delay
 exceeds the cap, the cap is used.
+
+The `fritzflux-cli` commands `drop-all` and `drop-box` also park the watchdog, so the dropped tables are not
+re-created (see [Admin CLI](../storage/questdb.md#admin-cli)).
 
 ## Parked state after a configuration error
 
@@ -43,7 +46,8 @@ would restart the container in a loop.
 
 ## In-process supervision
 
-Inside the daemon, the FRITZ!Box pollers, the log forwarder and the WAN watch run under a supervisor. A task that
+Inside the daemon, the FRITZ!Box pollers, the log forwarder, the WAN watch, the public IP monitor and the speedtest
+scheduler run under a supervisor. A task that
 crashes or stops responding is restarted with a growing delay (1 s up to 60 s) instead of ending the container.
 The measurement writer is not restarted this way; if it ends, the daemon exits as before.
 

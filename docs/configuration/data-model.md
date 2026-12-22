@@ -108,10 +108,16 @@ ipify, icanhazip, OpenDNS and Google DNS). A change that the FRITZ!Box does not 
 a new address of a carrier-grade NAT or a VPN exit, is not noticed until the next signal. Docker
 networks without an IPv6 route report IPv4 only.
 
-A speedtest (`librespeed-cli`, included in the image) runs 30 seconds after start and after every
-WAN interruption, and at the latest `SPEEDTEST_MAX_INTERVAL_HOURS` after the previous successful one.
-It does not run while the line is down; a failed run is repeated after 15 minutes or after the next
-reconnect. Every run uses bandwidth on the monitored line.
+A speedtest runs 30 seconds after start and after every WAN interruption, and at the latest
+`SPEEDTEST_MAX_INTERVAL_HOURS` after the previous successful one. It does not run while the
+FRITZ!Box reports the line as down. It uses `librespeed-cli`, which the container image includes,
+and measures against the nearest server of the public LibreSpeed server list over HTTPS. Each run
+loads the line for about 8 seconds in each direction, so it uses a noticeable amount of data on fast
+or metered lines. Set `SPEEDTEST_ENABLED=false` to turn it off.
+
+A failed run stores nothing. The log shows `Speedtest failed: <reason>`, and the run is repeated
+after 15 minutes or after the next reconnect (see
+[Troubleshooting](../monitoring/troubleshooting.md#speedtest-results-are-missing)).
 
 Each address change and each successful speedtest is one event with a `log_entry` text, so it also
 appears in the log dashboards. `log_type` is `public_ip` or `speedtest`:

@@ -35,6 +35,11 @@ is collected only on FRITZ!OS 7 and newer.
 
     The [Docker Compose](docker.md) page lists the file for each backend.
 
+!!! note "Traffic beyond the FRITZ!Box"
+    By default fritzFluxDB also runs speedtests, which use bandwidth on your line, and asks public
+    services for your public IP address. To turn this off, set `SPEEDTEST_ENABLED=false` or
+    `PUBLIC_IP_ENABLED=false`, see [Public IP and speedtest](../configuration/data-model.md#public-ip-and-speedtest).
+
 ## Verify
 
 Follow the log until the daemon reports a connection to the FRITZ!Box and to the database:

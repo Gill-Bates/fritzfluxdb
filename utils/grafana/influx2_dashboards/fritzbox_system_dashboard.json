@@ -1302,7 +1302,7 @@
         }
       ],
       "timeFrom": "7d",
-      "title": "Last Download",
+      "title": "Last Down",
       "type": "stat"
     },
     {
@@ -1365,7 +1365,7 @@
         }
       ],
       "timeFrom": "7d",
-      "title": "Last Upload",
+      "title": "Last Up",
       "type": "stat"
     },
     {
