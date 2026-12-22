@@ -510,6 +510,18 @@ def counter_delta_24h(field, alias, source_var="metric_source_1d"):
     )
 
 
+def speedtest_query(fields, *, latest):
+    """Speedtest event rows; `latest` keeps only the newest run, so all panels show the same one."""
+    return (
+        f"SELECT timestamp AS time, {', '.join(fields)}\n"
+        f"FROM {EVENTS}\n"
+        f"WHERE {TF}\n"
+        f"  AND {BOX_FILTER}\n"
+        f"  AND log_type = 'speedtest'\n"
+        + ("ORDER BY timestamp DESC\nLIMIT 1" if latest else "ORDER BY timestamp")
+    )
+
+
 def patch_inputs(d):
     d["__inputs"] = [
         {"name": "DS_QUESTDB", "label": "QuestDB", "description": "",
@@ -609,6 +621,14 @@ SYSTEM_QUERIES = {
         ),
         "time_series",
     ),
+    # Speedtest: last run and history
+    (76, "A"): (speedtest_query(["speedtest_download_mbit"], latest=True), "table"),
+    (77, "A"): (speedtest_query(["speedtest_upload_mbit"], latest=True), "table"),
+    (78, "A"): (speedtest_query(["speedtest_ping_ms"], latest=True), "table"),
+    (79, "A"): (speedtest_query(["speedtest_jitter_ms"], latest=True), "table"),
+    (80, "A"): (speedtest_query(["speedtest_server", "speedtest_trigger"], latest=True), "table"),
+    (81, "A"): (speedtest_query(["speedtest_download_mbit", "speedtest_upload_mbit"], latest=False), "time_series"),
+    (82, "A"): (speedtest_query(["speedtest_ping_ms", "speedtest_jitter_ms"], latest=False), "time_series"),
     # Log entries (logs panel)
     (26, "A"): (
         (f"SELECT timestamp AS time, log_entry AS line, log_type\n"

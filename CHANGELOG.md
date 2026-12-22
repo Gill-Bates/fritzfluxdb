@@ -2,6 +2,7 @@
 
 - ``New`` Changes of the public IPv4 and IPv6 address are logged and stored in the database. The lookup contacts public echo services; set `PUBLIC_IP_ENABLED=false` to turn it off.
 - ``New`` A speedtest runs after start, after every WAN interruption and at least every 24 hours, and stores its results in the database. It uses bandwidth on your line; set `SPEEDTEST_ENABLED=false` to turn it off.
+- ``New`` The system dashboards have a Speedtest section with the last run and the 7-day history of bandwidth and latency. Re-import them from `utils/grafana/` to get it.
 - ``Changed`` Repeated FRITZ!Box connection errors are logged at `WARNING` instead of `ERROR` and no longer show a count of suppressed messages. Adjust log alerts that match on `ERROR`.
 - ``Changed`` `fritzflux-cli doctor` stops with exit code `78` when the QuestDB version cannot be read, as the daemon already does, and shows only the version number.
 - ``Changed`` The startup banner shows the build date on its own line.
