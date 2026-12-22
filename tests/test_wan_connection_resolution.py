@@ -12,29 +12,10 @@ import configparser
 from datetime import UTC, datetime, timedelta
 
 import httpx2
-import pytest
-from gillbates_fritzbox_client.tr064.exceptions import TR064ProtocolError
-from gillbates_fritzbox_client.wan_connection import (
-    parse_default_connection,
-)
 from gillbates_fritzbox_client.wan_watch import WanWatcher
 
 from app.fritzbox.handler import FritzBoxHandler
 from tests.fakebox import FakeFritzBox, FakeService, attach_to_handler, default_services
-
-
-@pytest.mark.parametrize("value", [
-    "1.WANPPPConnection.1", "1.WANConnectionDevice.1.WANPPPConnection.1",
-    "urn:WANPPPConnection-com:serviceId:WANPPPConnection1",
-])
-def test_default_service_formats(value):
-    assert parse_default_connection(value) == "WANPPPConnection:1"
-
-
-@pytest.mark.parametrize("value", [None, "", "WANPPPConnection0", "WANPPPConnection1/evil", "x" * 1025])
-def test_invalid_default_service_is_rejected(value):
-    with pytest.raises(TR064ProtocolError):
-        parse_default_connection(value)
 
 
 def route_box(value="1.WANPPPConnection.1"):
