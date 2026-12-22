@@ -83,6 +83,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # Full history for the revision dates
           # No explicit ref: on workflow_run the default checkout is the head of the
           # default branch, which is what must be deployed. The release's own head_sha
           # would let a re-run of an older tag publish stale docs over a newer site.

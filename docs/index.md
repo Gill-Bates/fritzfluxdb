@@ -1,3 +1,8 @@
+---
+hide:
+  - navigation
+---
+
 # fritzFluxDB { .hero-title }
 
 <div class="hero" markdown>

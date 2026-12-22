@@ -82,6 +82,15 @@ palette = [
 [project.plugins.minify]
 minify_html = true
 
+[project.plugins.git-revision-date-localized]
+enable_creation_date = true
+type = "timeago"
+fallback_to_build_date = true
+# New, uncommitted pages have no per-file Git history during local builds.
+strict = false
+# The generated copies have no Git history of their own, which fails a strict build.
+exclude = ["changelog.md", "license.md"]
+
 [project.markdown_extensions]
 abbr = {}
 admonition = {}
