@@ -3,6 +3,9 @@
 - ``Changed`` Repeated FRITZ!Box connection errors are logged at `WARNING` instead of `ERROR` and no longer show a count of suppressed messages. Adjust log alerts that match on `ERROR`.
 - ``Changed`` `fritzflux-cli doctor` stops with exit code `78` when the QuestDB version cannot be read, as the daemon already does, and shows only the version number.
 - ``Changed`` The startup banner shows the build date on its own line.
+- ``Changed`` QuestDB: the raw table now also follows a changed `QUESTDB_DATA_RETENTION_DAYS` if fritzfluxdb set its TTL, and returns to that value when downsampling is turned off. A shorter value deletes older partitions.
+- ``Changed`` QuestDB: a TTL that an earlier release set on the events table, or on the raw table without downsampling, is kept as if you had set it. Remove it once to let the table follow the setting again, see the QuestDB documentation.
+- ``Fix`` QuestDB: changing to a downsampling profile with a longer raw window now extends the raw data retention.
 - ``Fix`` FRITZ!Box login: passwords with characters outside Latin-1 (for example `€`) now work with the older MD5 login.
 - ``Fix`` A FRITZ!Box web request that hangs on a reused connection is now ended by the request deadline.
 - ``Fix`` QuestDB: all server errors (HTTP 5xx) are now retried as temporary failures and respect the wait time the server asks for.

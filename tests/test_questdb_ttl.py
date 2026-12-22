@@ -19,8 +19,6 @@ from gillbates_questdb_client import (
 from app.influxdb.handler import DatabaseConfigError, InfluxHandler
 from tests.questdb_fake import fake_questdb, status_error
 
-TTL_QUERY = "SELECT ttlValue, ttlUnit FROM tables() WHERE table_name = 'fritzbox_AA1_metrics';"
-
 
 def make_handler(retention_days, responses):
     handler = InfluxHandler.__new__(InfluxHandler)
@@ -35,50 +33,6 @@ def make_handler(retention_days, responses):
 
     handler._questdb = fake_questdb(fake_exec)
     return handler
-
-
-def test_ttl_is_set_on_table_without_ttl():
-    handler = make_handler(30, [{"dataset": [[0, "HOUR"]]}, {"ddl": "OK"}])
-
-    asyncio.run(handler._ensure_questdb_ttl())
-
-    assert handler.queries == [
-        TTL_QUERY,
-        'ALTER TABLE "fritzbox_AA1_metrics" SET TTL 30 DAYS;',
-    ]
-
-
-def test_existing_ttl_is_kept():
-    handler = make_handler(30, [{"dataset": [[90, "DAY"]]}])
-
-    asyncio.run(handler._ensure_questdb_ttl())
-
-    assert handler.queries == [TTL_QUERY]
-
-
-def test_retention_zero_disables_ttl_handling():
-    handler = make_handler(0, [])
-
-    asyncio.run(handler._ensure_questdb_ttl())
-
-    assert handler.queries == []
-
-
-def test_questdb_without_ttl_support_is_tolerated():
-    request = httpx2.Request("GET", "http://questdb:9000/exec")
-    error = httpx2.HTTPStatusError("400", request=request, response=httpx2.Response(400, request=request))
-    handler = make_handler(30, [error])
-
-    asyncio.run(handler._ensure_questdb_ttl())
-
-    assert handler.queries == [TTL_QUERY]
-
-
-def test_transport_errors_propagate_for_retry():
-    handler = make_handler(30, [httpx2.ConnectError("refused")])
-
-    with pytest.raises(httpx2.ConnectError):
-        asyncio.run(handler._ensure_questdb_ttl())
 
 
 def _init_handler(answer):
@@ -171,13 +125,6 @@ def test_rejected_build_statement_during_init_retries_instead_of_failing():
     assert handler.connection_lost is True
 
 
-@pytest.mark.parametrize("code", [401, 403])
-def test_credentials_rejected_while_running_are_a_config_error(code):
-    handler = make_handler(30, [status_error(code)])
-    with pytest.raises(DatabaseConfigError):
-        asyncio.run(handler._ensure_questdb_ttl())
-
-
 @pytest.mark.parametrize("error", [
     QuestDBQueryError("sql error"),
     QuestDBStatementTooLongError("too long"),
@@ -192,33 +139,6 @@ def test_statement_failures_are_not_config_errors(error):
     with pytest.raises((QuestDBError, httpx2.HTTPStatusError)) as caught:
         asyncio.run(handler._questdb_exec("SELECT 1;"))
     assert not isinstance(caught.value, DatabaseConfigError)
-
-
-def test_disabled_downsampling_applies_ttl_even_when_status_table_exists():
-    handler = make_handler(30, [])
-    handler.config.downsampling = ""
-    published = {}
-
-    async def noop(*args, **kwargs):
-        return True
-
-    async def managed(**kwargs):
-        return False
-
-    async def ensure_ttl(**kwargs):
-        return True
-
-    async def publish(**kwargs):
-        published.update(kwargs)
-        return True
-
-    handler._questdb = fake_questdb(lambda query: {"ddl": "OK"})
-    handler._ensure_questdb_events_table = noop
-    handler._questdb_raw_ttl_is_managed = managed
-    handler._ensure_questdb_ttl = ensure_ttl
-    handler._set_questdb_downsampling_state = publish
-    assert asyncio.run(handler._ensure_questdb_schema()) is True
-    assert published["raw_ttl_managed"] is True
 
 
 def test_questdb_version_error_on_reconnect_closes_the_clients(monkeypatch):

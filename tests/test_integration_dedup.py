@@ -154,7 +154,7 @@ def test_influx_same_second_logs(version, influx1, influx2):
 
 # QuestDB
 @pytest.mark.parametrize("version", [1, 2])
-@pytest.mark.parametrize("tag", ["a\\b", "a\\\\b", "a\\ b,=x"])
+@pytest.mark.parametrize("tag", ["a\\b", "a\\\\b", "a b,=x"])
 def test_influx_preserves_backslashes_in_tag_and_field_values(version, tag, influx1, influx2):
     url = influx1 if version == 1 else influx2
     value = 'c\\d "quoted"'

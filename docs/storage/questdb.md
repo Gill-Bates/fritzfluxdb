@@ -94,9 +94,11 @@ neither operation is provided by this CLI. Take a backup before applying deletio
 
 ## TTL
 
-`QUESTDB_DATA_RETENTION_DAYS` is applied to the raw table only when it has no TTL; an existing TTL
-is never overwritten by a later application start. Set the value to `0` for unlimited retention.
-To change the raw-table TTL, use QuestDB administration directly, for example:
+`QUESTDB_DATA_RETENTION_DAYS` sets the retention of all fritzfluxdb tables and rollup views. A changed
+value takes effect at the next start. A shorter value deletes older partitions; `0` means unlimited.
+
+fritzfluxdb never changes a TTL that it did not set itself, see [TTL ownership](#ttl-ownership). To
+manage the retention of a table yourself, set its TTL in QuestDB, for example:
 
 ```sql
 ALTER TABLE "fritzbox_<serial>_metrics" SET TTL 365 DAYS;
@@ -109,20 +111,10 @@ Retention behavior in detail:
 
 - The raw table `fritzbox_<serial>_metrics` and `fritzbox_<serial>_events` use `PARTITION BY DAY`; QuestDB drops whole partitions only,
   so data can remain up to one day longer than the TTL. The TTL is always set in days.
-- The events table and the rollup views belong to fritzfluxdb and follow
-  `QUESTDB_DATA_RETENTION_DAYS`: at each start a differing TTL is replaced and the change is logged as
-  WARNING with old and new value. A shorter value deletes older partitions.
-- `0` means unlimited: an existing TTL on these objects is removed with `SET TTL 0 HOURS`, which
-  QuestDB accepts for tables and materialized views alike.
-- The raw table keeps its own rule: a TTL fritzfluxdb did not set is never changed.
 - Rollup views get the full `QUESTDB_DATA_RETENTION_DAYS`. The raw table gets the profile window,
   capped at `QUESTDB_DATA_RETENTION_DAYS` when that is set.
 - On QuestDB Enterprise, non-zero table TTL is rejected; use a
   [storage policy](https://questdb.com/docs/concepts/storage-policy/) there. Clearing TTL to zero is supported.
-
-!!! note "Exception with an active downsampling profile"
-    A raw TTL that fritzfluxdb set itself is adjusted when the downsampling profile changes. Only a
-    TTL of unknown origin is left untouched; see [TTL ownership](#ttl-ownership).
 
 ## Downsampling
 
@@ -214,18 +206,21 @@ established, no active status is published and the previous state remains in eff
 
 ### TTL ownership
 
-The engine records managed TTLs in `_fritzfluxdb_retention`. An existing TTL is
-kept unless the engine can match its value and table ID to its ledger. This includes
-TTLs set before the engine change. The dashboard status reports the TTL read back
-from QuestDB. Set a longer existing raw window explicitly in QuestDB.
+fritzfluxdb records every TTL it sets in the table `_fritzfluxdb_retention`. A TTL that does not match
+this record, or that belongs to a re-created table, counts as yours: it is kept, and the log names the
+table once per start. This includes TTLs that were set by a release before v2.1.1 on the events table,
+or on the raw table without downsampling. To let such a table follow `QUESTDB_DATA_RETENTION_DAYS`
+again, remove its TTL once and restart fritzfluxdb:
 
-!!! warning "Disabling downsampling does not restore the previous raw window"
-    Clearing `QUESTDB_DOWNSAMPLING` keeps existing rollup views and the raw TTL that the previous
-    profile applied, and Grafana falls back to raw data only. After `medium` the dashboards
-    therefore show at most the remaining 7 days, even though older rollup data still exists.
-    Raise the TTL in QuestDB yourself to widen the raw window again, for example
-    `ALTER TABLE "fritzbox_<serial>_metrics" SET TTL 365 DAYS;`. Disabling never deletes data or database
-    objects.
+```sql
+ALTER TABLE "fritzbox_<serial>_events" SET TTL 0 HOURS;
+```
+
+!!! warning "Disabling downsampling does not restore deleted raw data"
+    Clearing `QUESTDB_DOWNSAMPLING` sets the raw table back to `QUESTDB_DATA_RETENTION_DAYS`, but raw rows
+    that the previous profile already removed stay deleted. Grafana falls back to raw data only, so after
+    `medium` the dashboards start with about 7 days of history, even though older rollup data still exists.
+    Disabling never deletes data or database objects.
 
 ## Deduplication of log and call entries
 

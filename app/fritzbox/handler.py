@@ -368,9 +368,16 @@ class FritzBoxHandler(FritzBoxHandlerBase):
         self._wan_uptime: int | None = None
         self._wan_renewal_notice_sent = False
         self._wan_watch_log_state: dict[str, float] = {}
+        self._wan_interrupted = False
+        # Monotonic time of the last restored WAN connection; written by worker threads and the loop.
+        self.wan_restored_at: float | None = None
         self._wan_status_call: tuple[str, str] | None = None
         self._wan_metadata_after = 0.0
         self.add_services(FritzBoxTR064Service, service_definitions.tr064_services)
+
+    @property
+    def wan_down(self) -> bool:
+        return self._wan_interrupted or self._wan_connected is False
 
     def _observe_wan_connection(self, result: dict) -> None:
         connected = parse_connection_status(result.get("NewConnectionStatus"))
@@ -383,10 +390,12 @@ class FritzBoxHandler(FritzBoxHandlerBase):
             log.warning("FRITZ!Box WAN connection is down%s", suffix)
         elif connected is True and self._wan_connected is False:
             log.info("FRITZ!Box WAN connection restored")
+            self.wan_restored_at = time.monotonic()
             self._wan_renewal_notice_sent = False
         elif (connected is True and self._wan_connected is True and uptime is not None
               and self._wan_uptime is not None and uptime < self._wan_uptime):
             log.warning("FRITZ!Box WAN connection restarted between status polls")
+            self.wan_restored_at = time.monotonic()
             self._wan_renewal_notice_sent = False
 
         if (
@@ -458,6 +467,11 @@ class FritzBoxHandler(FritzBoxHandlerBase):
 
     async def _publish_wan_event(self, event: TrackerEvent, queue) -> None:
         self._log_wan_event(event)
+        if event.kind == "opened":
+            self._wan_interrupted = True
+        elif event.kind == "closed":
+            self._wan_interrupted = False
+            self.wan_restored_at = time.monotonic()
         if event.kind != "closed":
             return
         # Three fields with one timestamp end up in one line; the start is timestamp - duration.
@@ -496,6 +510,7 @@ class FritzBoxHandler(FritzBoxHandlerBase):
             if self.init_successful is True:
                 if watcher is None:
                     watcher = self._build_wan_watcher(interval)
+                    self._wan_interrupted = False
                 pending = asyncio.ensure_future(
                     asyncio.to_thread(watcher.poll_once, lambda: datetime.now(UTC), time.monotonic)
                 )

@@ -496,9 +496,9 @@ def _disabled_state_sql(table: str) -> str:
     return (
         f"INSERT INTO {quote_ident(QUESTDB_DOWNSAMPLING_STATE_TABLE)} "
         "(timestamp, measurement, profile, schema_version, enabled, raw_days, "
-        "rollup_interval, rollup_view, raw_ttl_managed) VALUES ("
+        "rollup_interval, rollup_view) VALUES ("
         f"now(), {quote_literal(table)}, 'disabled', "
-        f"{QUESTDB_DOWNSAMPLING_SCHEMA_VERSION}, false, 0, '', '', false);"
+        f"{QUESTDB_DOWNSAMPLING_SCHEMA_VERSION}, false, 0, '', '');"
     )
 
 

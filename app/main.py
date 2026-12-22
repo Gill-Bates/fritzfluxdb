@@ -25,6 +25,8 @@ from app.influxdb.handler import (
     questdb_events_table_name,
     questdb_metrics_table_name,
 )
+from app.monitoring.config import PublicIPConfig, SpeedtestConfig
+from app.monitoring.monitor import PublicIPMonitor, SpeedtestScheduler
 from app.utils.cli_parser import parse_command_line
 from app.utils.common import PermanentConfigError
 from app.utils.configparser import import_config
@@ -63,6 +65,24 @@ def add_wan_watch_worker(supervision: WorkerSupervision, handler: FritzBoxHandle
 
     handler.wan_watch_heartbeat = supervision.add_worker(WAN_WATCH_NAME, run)
     return True
+
+
+def add_monitor_workers(
+        supervision: WorkerSupervision,
+        handler: FritzBoxHandler,
+        public_ip: PublicIPConfig,
+        speedtest: SpeedtestConfig,
+        queue: asyncio.Queue,
+) -> None:
+    """Supervise the public address and speedtest monitors that are enabled."""
+    box_tag = handler.config.box_tag
+    monitors: list[tuple[str, PublicIPMonitor | SpeedtestScheduler]] = []
+    if public_ip.enabled:
+        monitors.append(("Public IP monitor", PublicIPMonitor(handler, box_tag, public_ip.interval)))
+    if speedtest.enabled:
+        monitors.append(("Speedtest scheduler", SpeedtestScheduler(handler, box_tag, speedtest.max_interval_hours * 3600)))
+    for name, monitor in monitors:
+        monitor.heartbeat = supervision.add_worker(name, lambda m=monitor: m.task_loop(queue))
 
 
 def _run_producer(handler, queue: asyncio.Queue) -> Awaitable[None]:
@@ -134,6 +154,9 @@ async def main_async() -> int:
     fritzbox_lua_connection = FritzBoxLuaHandler(fritzbox_connection.config)
     influx_log_writer = InfluxLogAndConfigWriter(fritzbox_connection.config, log_queue)
 
+    public_ip_config = PublicIPConfig(config)
+    speedtest_config = SpeedtestConfig(config)
+
     handler_list = [
         influx_connection,
         fritzbox_connection,
@@ -141,8 +164,9 @@ async def main_async() -> int:
         influx_log_writer
     ]
 
-    for handler in handler_list:
-        if getattr(handler.config, 'parser_error', False):
+    configs = [handler.config for handler in handler_list] + [public_ip_config, speedtest_config]
+    for checked in configs:
+        if getattr(checked, 'parser_error', False):
             # EX_CONFIG: permanent configuration error, restarts won't fix it
             return 78
 
@@ -253,6 +277,7 @@ async def main_async() -> int:
                     f"{handler.name}.task_loop", lambda h=handler: _run_producer(h, queue)
                 )
         add_wan_watch_worker(supervision, fritzbox_connection, queue)
+        add_monitor_workers(supervision, fritzbox_connection, public_ip_config, speedtest_config, queue)
         shutdown_task = asyncio.create_task(shutdown_event.wait(), name="shutdown.wait")
         fatal_task = asyncio.create_task(supervision.permanent_failure.wait(), name="permanent-failure.wait")
         tasks.extend([shutdown_task, fatal_task])

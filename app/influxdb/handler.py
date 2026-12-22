@@ -69,6 +69,7 @@ from app.influxdb.config import (
 )
 from app.utils.common import PermanentConfigError
 from app.utils.log import get_logger
+from app.monitoring.metrics import MONITORING_EVENT_METRICS
 from app.utils.measurement import (
     METRIC_TYPES,
     FritzMeasurement,
@@ -182,7 +183,7 @@ class QuestDBMetricClass(StrEnum):
 
 
 _DAEMON_LOG_METRICS = frozenset({"message"})
-QUESTDB_EVENT_METRICS = frozenset({"call_list_duration", "message"})
+QUESTDB_EVENT_METRICS = frozenset({"call_list_duration", "message", *MONITORING_EVENT_METRICS})
 QUESTDB_GAUGE_METRICS = frozenset({
     "active_hosts_downstream",
     "active_hosts_upstream",
@@ -335,6 +336,8 @@ def questdb_event_columns() -> dict[str, str]:
             continue
         for metric_name, metric_params in service.get("value_instances", {}).items():
             _collect_metric_columns(metric_name, metric_params, columns)
+    for metric_name, data_type in MONITORING_EVENT_METRICS.items():
+        columns[metric_name] = _QUESTDB_TYPE_MAP[data_type]
     return dict(sorted(columns.items()))
 
 
@@ -491,6 +494,7 @@ class InfluxHandler:
     name = "InfluxDB"
     _questdb: AsyncQuestDBClient | None = None
     connection_timeout_v1 = 2
+    ttl_settle_interval = 0.2
     connection_timeout_v2 = 5
     max_measurements_buffer_size = 1_000_000
     max_measurements_per_write = 1_000
@@ -765,21 +769,21 @@ class InfluxHandler:
 
         profile_name = self.config.downsampling
         if not profile_name:
-            # A TTL is applied whenever the table has none, so a retention enabled after a first
-            # start with 0 (or a failed first attempt) still takes effect; an existing TTL stays.
-            previously_managed = await self._questdb_raw_ttl_is_managed()
-            raw_ttl_managed = await self._ensure_questdb_ttl() or previously_managed
+            result = await self._apply_retention(
+                RetentionPolicy(table_name, full_days=self.config.data_retention_days)
+            )
+            if result.status is RetentionStatus.FAILED:
+                return False
             return await self._set_questdb_downsampling_state(
                 enabled=False,
                 profile_name=QUESTDB_DOWNSAMPLING_DISABLED_PROFILE,
-                raw_ttl_managed=raw_ttl_managed
             )
 
         profile = QUESTDB_DOWNSAMPLING_PROFILES[profile_name]
         return await self._finalize_questdb_downsampling(profile_name, profile)
 
     async def _ensure_questdb_events_table(self) -> bool:
-        """Creates the events table with DEDUP and repairs an existing one. False: TTL not verified."""
+        """Creates the events table with DEDUP and repairs an existing one. False: TTL not applied."""
         events_table = questdb_events_table_name(self.config.measurement_name)
         events_ident = quote_ident(events_table)
 
@@ -800,7 +804,19 @@ class InfluxHandler:
             await self._questdb_exec(questdb_events_dedup_ddl(events_table))
             log.info("Enabled QuestDB DEDUP on events table '%s'", events_table)
 
-        return await self._set_questdb_table_ttl(events_table, self.config.data_retention_days)
+        result = await self._apply_retention(
+            RetentionPolicy(events_table, full_days=self.config.data_retention_days)
+        )
+        return result.status is not RetentionStatus.FAILED
+
+    async def _apply_retention(self, policy: RetentionPolicy) -> RetentionResult:
+        """Run the blocking package engine in a thread; a cancellation waits for the running statement."""
+        task = asyncio.create_task(asyncio.to_thread(self._run_retention, policy, asyncio.get_running_loop()))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
 
     def _run_retention(self, policy: RetentionPolicy, loop: asyncio.AbstractEventLoop) -> RetentionResult:
         def execute(query: str) -> list[list]:
@@ -839,20 +855,11 @@ class InfluxHandler:
         if not rollups:
             log.error("QuestDB has no classified metrics to downsample")
             return False
-        effective_ttl = await self._read_questdb_table_ttl(table)
-        if effective_ttl is None or (effective_days := db_ttl_days(*effective_ttl)) is None:
-            return False
-        view_days = self.config.data_retention_days
-        policy = RetentionPolicy(
-            table, rollups=rollups, raw_days=questdb_raw_retention_days(profile, view_days),
-            full_days=effective_days, view_days=view_days,
-        )
-        task = asyncio.create_task(asyncio.to_thread(self._run_retention, policy, asyncio.get_running_loop()))
-        try:
-            result = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            await task
-            raise
+        full_days = self.config.data_retention_days
+        result = await self._apply_retention(RetentionPolicy(
+            table, rollups=rollups, raw_days=questdb_raw_retention_days(profile, full_days),
+            full_days=full_days, view_days=full_days,
+        ))
         self._rollup_failure_permanent = result.permanent
         self._retention_reason = result.reason
         if result.status is not RetentionStatus.ACTIVE:
@@ -862,21 +869,13 @@ class InfluxHandler:
             else:
                 log.info(message, table, result.status.value, result.reason)
             return False
-        effective_ttl = await self._read_questdb_table_ttl(table)
-        if effective_ttl is None or (effective_days := db_ttl_days(*effective_ttl)) is None:
+        effective_days = await self._settled_raw_ttl_days(table, result.raw_days)
+        if effective_days is None:
             return False
-        table_id = await self._questdb_table_id()
-        ledger = await self._questdb_exec(
-            'SELECT ttl_days, table_id FROM "_fritzfluxdb_retention" '
-            f'WHERE table_name = {quote_literal(table)} AND object = {quote_literal(table)} '
-            'LATEST ON timestamp PARTITION BY object'
-        )
-        managed = table_id is not None and bool(ledger) and ledger[0][:2] == [effective_days, table_id]
         return await self._set_questdb_downsampling_state(
             enabled=True,
             profile_name=profile_name,
             raw_retention_days=effective_days,
-            raw_ttl_managed=managed,
             rollup_interval=profile.rollup_interval,
             rollup_view=questdb_rollup_view_prefix(table, profile),
         )
@@ -920,12 +919,12 @@ class InfluxHandler:
                 if self._rollup_failure_permanent:
                     log.error(
                         "QuestDB downsampling provisioning failed permanently (%s); retries stopped, "
-                        "raw TTL remains unchanged. Fix the cause and restart.",
+                        "the full TTL stays. Fix the cause and restart.",
                         self._retention_reason,
                     )
                     return
             log.error(
-                "QuestDB downsampling did not become ready after %s retries; raw TTL remains unchanged",
+                "QuestDB downsampling did not become ready after %s retries; the full TTL stays",
                 self.downsampling_retry_attempts,
             )
         finally:
@@ -942,12 +941,12 @@ class InfluxHandler:
                 f"CREATE TABLE IF NOT EXISTS {state_table} ("
                 "timestamp TIMESTAMP, measurement SYMBOL, profile SYMBOL, schema_version LONG, "
                 "enabled BOOLEAN, raw_days LONG, rollup_interval SYMBOL, rollup_view SYMBOL, "
-                "raw_ttl_managed BOOLEAN, table_id LONG) "
+                "table_id LONG) "
                 "TIMESTAMP(timestamp) PARTITION BY DAY;"
             )
             current = await self._questdb_exec(
                 "SELECT profile, schema_version, enabled, raw_days, rollup_interval, rollup_view, "
-                f"raw_ttl_managed, table_id FROM {state_table} "
+                f"table_id FROM {state_table} "
                 f"WHERE measurement = {quote_literal(self._questdb_metrics_table)} "
                 "LATEST ON timestamp PARTITION BY measurement;"
             )
@@ -960,7 +959,7 @@ class InfluxHandler:
             )
             return None
 
-        return list(current[0][:8]) if current else []
+        return list(current[0][:7]) if current else []
 
     async def _questdb_table_id(self) -> int | None:
         """QuestDB's id of the current raw table, which changes when a table is re-created."""
@@ -974,25 +973,12 @@ class InfluxHandler:
         value = ids.get(self._questdb_metrics_table)
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
-    async def _questdb_raw_ttl_is_managed(self) -> bool:
-        """True only if a previous run recorded the raw TTL as set by fritzfluxdb.
-
-        An unreadable status or table id counts as administrator-owned, so an existing TTL of unknown
-        origin is never replaced; a status row of a dropped predecessor table carries another id.
-        """
-        state = await self._read_questdb_downsampling_state()
-        if not state:
-            return False
-        table_id = await self._questdb_table_id()
-        return table_id is not None and state[7] == table_id and state[6] is True
-
     async def _set_questdb_downsampling_state(
             self,
             *,
             enabled: bool,
             profile_name: str = "",
             raw_retention_days: int = 0,
-            raw_ttl_managed: bool = False,
             rollup_interval: str = "",
             rollup_view: str = "") -> bool:
         measurement = self._questdb_metrics_table
@@ -1007,24 +993,22 @@ class InfluxHandler:
             raw_retention_days,
             rollup_interval,
             rollup_view,
-            raw_ttl_managed,
         ]
         # The stored table id binds the status row to this table instance (see questdb_admin).
         table_id = await self._questdb_table_id()
-        stored_id = current[7] if current else None
-        if current[:7] == expected and (table_id is None or stored_id == table_id):
+        stored_id = current[6] if current else None
+        if current[:6] == expected and (table_id is None or stored_id == table_id):
             return True
 
         try:
             await self._questdb_exec(
                 f"INSERT INTO {quote_ident(QUESTDB_DOWNSAMPLING_STATE_TABLE)} "
                 "(timestamp, measurement, profile, schema_version, enabled, raw_days, "
-                "rollup_interval, rollup_view, raw_ttl_managed, table_id) VALUES ("
+                "rollup_interval, rollup_view, table_id) VALUES ("
                 f"now(), {quote_literal(measurement)}, {quote_literal(profile_name)}, "
                 f"{QUESTDB_DOWNSAMPLING_SCHEMA_VERSION}, {'true' if enabled else 'false'}, "
                 f"{int(raw_retention_days)}, "
                 f"{quote_literal(rollup_interval)}, {quote_literal(rollup_view)}, "
-                f"{'true' if raw_ttl_managed else 'false'}, "
                 f"{'NULL' if table_id is None else table_id});"
             )
         except DatabaseConfigError:
@@ -1040,32 +1024,24 @@ class InfluxHandler:
             )
         else:
             log.warning(
-                "QuestDB downsampling is disabled for '%s'; existing rollups and a raw TTL shortened by an "
-                "earlier profile are retained, so Grafana shows only the remaining raw window",
+                "QuestDB downsampling is disabled for '%s'; existing rollups are kept, but raw data removed "
+                "by an earlier profile is not restored and Grafana shows only the remaining raw window",
                 measurement,
             )
         return True
 
-    async def _ensure_questdb_ttl(self) -> bool:
-        """
-        Applies data_retention_days as table TTL, but only to a table without a TTL: a TTL
-        configured by the database admin always wins. Transport errors propagate; `_init_client`
-        logs them and schedules the background schema retry. Returns True when this call set the
-        TTL, which makes it a fritzfluxdb-managed TTL.
-        """
-        retention_days = self.config.data_retention_days
-        if not retention_days:
-            return False
+    async def _settled_raw_ttl_days(self, table: str, expected: int) -> int | None:
+        """TTL in days once QuestDB, which applies ALTER asynchronously, reports the expected value.
 
-        table_name = self._questdb_metrics_table
-        existing = await self._read_questdb_table_ttl(table_name)
-        if existing is None:
-            return False
-        if existing[0]:
-            log.info("QuestDB table '%s' keeps its existing TTL of %s %s", table_name, *existing)
-            return False
-
-        return await self._alter_questdb_table_ttl(table_name, retention_days)
+        A value that still differs after the last read is an administrator TTL the engine kept.
+        """
+        for remaining in reversed(range(10)):
+            ttl = await self._read_questdb_table_ttl(table)
+            days = db_ttl_days(*ttl) if ttl else None
+            if days is None or days == expected or not remaining:
+                return days
+            await asyncio.sleep(self.ttl_settle_interval)
+        return None
 
     async def _read_questdb_table_ttl(self, table_name: str) -> tuple[int, str] | None:
         """Current TTL as (value, unit), or None when it cannot be determined."""
@@ -1082,56 +1058,6 @@ class InfluxHandler:
         if existing is None:
             log.warning("QuestDB table '%s' not found; data retention is not applied", table_name)
         return existing
-
-    async def _set_questdb_table_ttl(
-            self,
-            table_name: str,
-            retention_days: int,
-            *,
-            materialized_view: bool = False) -> bool:
-        """Makes an object owned by fritzfluxdb (events table, rollup view) follow retention_days.
-
-        A differing TTL is replaced; 0 (unlimited) removes it. The raw table never goes
-        through here because it may carry an administrator TTL.
-        """
-        existing = await self._read_questdb_table_ttl(table_name)
-        if existing is None:
-            return False
-
-        ttl_value, ttl_unit = existing
-        target = max(int(retention_days), 0)
-        current_days = db_ttl_days(ttl_value, ttl_unit) if ttl_value else 0
-        if current_days == target:
-            return True
-        if ttl_value:
-            log.warning(
-                "Changing the TTL of QuestDB %s '%s' from %s %s to %s; a shorter TTL deletes older partitions",
-                "rollup view" if materialized_view else "table", table_name, ttl_value, ttl_unit,
-                f"{target} day(s)" if target else "unlimited",
-            )
-        return await self._alter_questdb_table_ttl(
-            table_name, target, materialized_view=materialized_view)
-
-    async def _alter_questdb_table_ttl(
-            self,
-            table_name: str,
-            retention_days: int,
-            *,
-            materialized_view: bool = False) -> bool:
-        try:
-            await self._questdb_call(
-                lambda q: q.set_ttl(table_name, retention_days, materialized_view=materialized_view)
-            )
-        except (httpx2.HTTPStatusError, QuestDBError, RuntimeError) as exc:
-            log.warning(
-                "Unable to set TTL of %s day(s) on QuestDB table '%s': %s",
-                retention_days, table_name, format_exception(exc),
-            )
-            return False
-
-        log.info("Set TTL of QuestDB table '%s' to %s", table_name,
-                 f"{retention_days} day(s)" if int(retention_days) > 0 else "unlimited")
-        return True
 
     def _bundle_candidates(self, measurements: list):
         """Measurements that can be written at all, with their field name; the rest is logged and skipped."""

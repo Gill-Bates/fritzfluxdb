@@ -45,6 +45,13 @@ def _restore_project_loggers():
         logger.disabled = disabled
 
 
+# main_async() would otherwise probe public echo services and start real speedtests.
+@pytest.fixture(autouse=True)
+def _monitoring_off(monkeypatch):
+    monkeypatch.setenv("PUBLIC_IP_ENABLED", "false")
+    monkeypatch.setenv("SPEEDTEST_ENABLED", "false")
+
+
 # Keeps tests away from the real /tmp marker the container healthcheck reads.
 @pytest.fixture(autouse=True)
 def _isolated_degraded_file(tmp_path, monkeypatch):

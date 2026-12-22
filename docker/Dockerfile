@@ -18,6 +18,24 @@ RUN --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
     && uv export --frozen --no-dev --no-emit-project --no-annotate --no-header | { grep -v '^gillbates-' || true; } > /requirements.txt \
     && test -s /requirements.txt
 
+# Upstream librespeed-cli (LGPL-3.0, licence shipped beside it); the Debian package predates --json-stream.
+FROM ${PYTHON_IMAGE} AS librespeed
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ARG LIBRESPEED_CLI_VERSION=1.0.15
+ARG LIBRESPEED_CLI_SHA256_AMD64=78c94e6e9cdd69bc4c3fb393ef12a132363a0e9b3f725c5cfd193de5b66e11de
+ARG LIBRESPEED_CLI_SHA256_ARM64=ebba182d9bc9cda28f2e1c3be829d71acd2440d4794b7aa7998ce4e40e8a2f0f
+ARG TARGETARCH
+RUN case "$TARGETARCH" in \
+        amd64) sha256="$LIBRESPEED_CLI_SHA256_AMD64" ;; \
+        arm64) sha256="$LIBRESPEED_CLI_SHA256_ARM64" ;; \
+        *) echo "unsupported TARGETARCH: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    url="https://github.com/librespeed/speedtest-cli/releases/download/v${LIBRESPEED_CLI_VERSION}/librespeed-cli_${LIBRESPEED_CLI_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/tmp/cli.tar.gz")' "$url"; \
+    echo "$sha256  /tmp/cli.tar.gz" | sha256sum -c -; \
+    mkdir -p /out; \
+    tar -xzf /tmp/cli.tar.gz -C /out librespeed-cli LICENSE
+
 FROM ${PYTHON_IMAGE} AS base
 SHELL ["/bin/sh", "-eu", "-c"]
 
@@ -62,6 +80,11 @@ RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
     && find /usr/local/lib -type d -name __pycache__ -path '*/gillbates_*' -prune -exec rm -rf {} + \
     && python -m pip uninstall -y pip \
     && rm -rf ./app
+
+# gillbates-speedtest only runs the binary from this trusted location.
+COPY --from=librespeed --chmod=0755 /out/librespeed-cli /usr/local/bin/librespeed-cli
+COPY --from=librespeed --chmod=0444 /out/LICENSE /usr/share/doc/librespeed-cli/LICENSE
+RUN librespeed-cli --version
 
 # --- Entrypoint watchdog ----------------------------------------------------
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh

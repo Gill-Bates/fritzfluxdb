@@ -70,7 +70,7 @@ Used for `DB_TYPE=questdb`. QuestDB settings are mapped to the equivalent writer
 | `QUESTDB_VERIFY_TLS` | `true` | Verify the server certificate. |
 | `QUESTDB_ALLOW_PLAINTEXT_CREDENTIALS` | `false` | Permit credentials over HTTP to a non-local host. |
 | `QUESTDB_MEASUREMENT_NAME` | `fritzbox` | Base name of the tables `<name>_metrics` and `<name>_events`; a serial-specific name normally replaces it. |
-| `QUESTDB_DATA_RETENTION_DAYS` | `365` | TTL in days. Set on the raw table only if it has none; also drives the events table and rollup views, see [TTL](../storage/questdb.md#ttl). `0` means unlimited. |
+| `QUESTDB_DATA_RETENTION_DAYS` | `365` | TTL in days for all fritzfluxdb tables and rollup views. A TTL you set yourself in QuestDB is kept, see [TTL](../storage/questdb.md#ttl). `0` means unlimited. |
 | `QUESTDB_DOWNSAMPLING` | empty | Optional profile: `low`, `medium`, or `high`. |
 | `QUESTDB_USERNAME` / `QUESTDB_PASSWORD` | — | Optional basic authentication; set both or neither. |
 

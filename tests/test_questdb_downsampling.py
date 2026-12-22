@@ -30,6 +30,7 @@ from app.influxdb.config import (
 from app.influxdb.handler import (
     QUESTDB_EVENT_UPSERT_KEYS,
     QUESTDB_ROLLUP_GROUP_COUNT,
+    DatabaseConfigError,
     InfluxHandler,
     QuestDBMetricClass,
     questdb_events_table_name,
@@ -181,11 +182,9 @@ def make_handler(profile_name: str = "medium") -> InfluxHandler:
     )
     handler.client = object()
     handler.questdb_schema_ensured = False
+    handler.ttl_settle_interval = 0
     handler._questdb_downsampling_retry_task = None
     handler._write_lock = asyncio.Lock()
-    handler._rollup_failures = {}
-    handler._rollup_ready_views = set()
-    handler._rollup_incomplete = {}
     return handler
 
 
@@ -215,8 +214,8 @@ def view_columns_result(query):
     return {"dataset": [[c] for c in questdb_rollup_view_columns(questdb_rollup_groups()[group])]}
 
 
-def state_row(profile="medium", raw_days=7, rollup_view="fritzbox_AA1_metrics_rollup_1m", managed=False, table_id=None):
-    return [profile, QUESTDB_DOWNSAMPLING_SCHEMA_VERSION, True, raw_days, "1m", rollup_view, managed, table_id]
+def state_row(profile="medium", raw_days=7, rollup_view="fritzbox_AA1_metrics_rollup_1m", table_id=None):
+    return [profile, QUESTDB_DOWNSAMPLING_SCHEMA_VERSION, True, raw_days, "1m", rollup_view, table_id]
 
 
 def test_profile_change_uses_new_view_without_dropping_old_view():
@@ -228,14 +227,12 @@ def test_profile_change_uses_new_view_without_dropping_old_view():
     assert low_view != high_view
 
 
-def finalize_exec(queries, raw_ttl, state, *, alter_fails=False, view_status="valid", legacy=False, fail_group=None):
+def finalize_exec(queries, raw_ttl, state, *, alter_fails=False, view_status="valid", legacy=False, fail_group=None, recorded=None):
     """Model the retention ledger and the base and view metadata reported by QuestDB."""
     table = "fritzbox_AA1_metrics"
     ttls = {table: raw_ttl[0] or 0}
     views = {f"{table}_rollup_1m_g00_v1"} if legacy else set()
-    ledger = {}
-    if state and state[6] and state[7] is not None:
-        ledger[table] = [state[3], state[7], "active", None]
+    ledger = {table: [*recorded, "active", None]} if recorded else {}
     published = state
 
     async def fake_exec(query):
@@ -275,7 +272,7 @@ def finalize_exec(queries, raw_ttl, state, *, alter_fails=False, view_status="va
                 names.strip("'") or None,
             ]
         if query.startswith('INSERT INTO "_fritzfluxdb_downsampling"'):
-            published = state_row(raw_days=ttls[table], managed=table in ledger, table_id=42)
+            published = state_row(raw_days=ttls[table], table_id=42)
         if "SELECT table_name FROM tables()" in query:
             return {"dataset": [["_fritzfluxdb_downsampling"]]}
         if query.startswith("SELECT table_name, id FROM tables()"):
@@ -314,7 +311,7 @@ def test_schema_shortens_raw_ttl_only_after_rollup_is_current(monkeypatch):
     assert queries.index(raw_ttl_query) > next(i for i, query in enumerate(queries) if "materialized_views()" in query)
     insert_index = next(i for i, query in enumerate(queries) if 'INSERT INTO "_fritzfluxdb_downsampling"' in query)
     assert insert_index > queries.index(raw_ttl_query)
-    assert "'medium', 2, true, 7, '1m', 'fritzbox_AA1_metrics_rollup_1m', true" in queries[insert_index]
+    assert "'medium', 2, true, 7, '1m', 'fritzbox_AA1_metrics_rollup_1m', 42" in queries[insert_index]
 
 
 def test_table_names_derive_from_one_metrics_suffix():
@@ -345,9 +342,9 @@ def test_ttl_of_a_foreign_status_row_id_is_not_adopted_for_the_metrics_table():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
-    # The managed flag is only trusted when the stored id equals the metrics table id (42).
+    # A ledger record counts only when its id equals the metrics table id (42).
     handler._questdb = finalize_client(
-        queries, (30, "DAY"), state_row(profile="low", raw_days=30, managed=True, table_id=7)
+        queries, (30, "DAY"), state_row(profile="low", raw_days=30, table_id=7), recorded=(30, 7)
     )
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is True
     assert not any('ALTER TABLE "fritzbox_AA1_metrics" SET TTL' in q for q in queries)
@@ -363,7 +360,7 @@ def test_administrator_raw_ttl_is_kept_and_published_as_effective_history():
     assert not any('ALTER TABLE "fritzbox_AA1_metrics" SET TTL' in query for query in queries)
     assert any(
         'INSERT INTO "_fritzfluxdb_downsampling"' in query
-        and "'medium', 2, true, 90, '1m', 'fritzbox_AA1_metrics_rollup_1m', false" in query
+        and "'medium', 2, true, 90, '1m', 'fritzbox_AA1_metrics_rollup_1m', 42" in query
         for query in queries
     )
 
@@ -375,14 +372,15 @@ def test_managed_raw_ttl_is_shortened_on_profile_change():
     handler._questdb = finalize_client(
         queries,
         (30, "DAY"),
-        state_row(profile="low", raw_days=30, managed=True, table_id=42),
+        state_row(profile="low", raw_days=30, table_id=42),
+        recorded=(30, 42),
     )
 
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is True
     assert 'ALTER TABLE "fritzbox_AA1_metrics" SET TTL 7 DAYS' in queries
     assert any(
         'INSERT INTO "_fritzfluxdb_downsampling"' in query
-        and "'medium', 2, true, 7, '1m', 'fritzbox_AA1_metrics_rollup_1m', true" in query
+        and "'medium', 2, true, 7, '1m', 'fritzbox_AA1_metrics_rollup_1m', 42" in query
         for query in queries
     )
 
@@ -411,26 +409,81 @@ def test_failed_raw_ttl_change_publishes_no_active_state():
     assert not any('INSERT INTO "_fritzfluxdb_downsampling"' in query for query in queries)
 
 
-def test_disabled_downsampling_keeps_legacy_ttl_path(monkeypatch):
+def raw_ttl_changes(queries):
+    prefix = 'ALTER TABLE "fritzbox_AA1_metrics" SET TTL '
+    return [query.removeprefix(prefix) for query in queries if query.startswith(prefix)]
+
+
+@pytest.mark.parametrize(("raw_ttl", "recorded", "changes"), [
+    ((0, None), None, ["90 DAYS"]),
+    ((30, "DAY"), None, []),
+    ((7, "DAY"), (7, 42), ["90 DAYS"]),
+    ((7, "DAY"), (7, 10), []),
+], ids=["no-ttl", "administrator-ttl", "own-profile-ttl", "recreated-table"])
+def test_disabled_downsampling_follows_the_setting_unless_the_ttl_is_foreign(raw_ttl, recorded, changes):
     handler = make_handler(profile_name="")
     queries = []
-    monkeypatch.setattr("app.influxdb.handler.questdb_expected_columns", dict)
-
-    async def fake_exec(query):
-        queries.append(query)
-        if "SELECT table_name FROM tables()" in query:
-            return {"dataset": [["_fritzfluxdb_downsampling"]]}
-        if "LATEST ON timestamp" in query:
-            return {"dataset": [["disabled", 1, False, 0, "", "", False, None]]}
-        if "tables()" in query:
-            return {"dataset": [[90, "DAY"]]}
-        return {"ddl": "OK"}
-
-    handler._questdb = fake_questdb(fake_exec)
+    handler._questdb = finalize_client(queries, raw_ttl, None, recorded=recorded)
 
     assert asyncio.run(handler._ensure_questdb_schema()) is True
-    assert not any("MATERIALIZED VIEW" in query for query in queries)
-    assert not any("ALTER TABLE" in query and "SET TTL" in query for query in queries)
+    assert raw_ttl_changes(queries) == changes
+    assert 'ALTER TABLE "fritzbox_AA1_events" SET TTL 90 DAYS' in queries
+    assert not any("CREATE MATERIALIZED VIEW" in query for query in queries)
+    published = [query for query in queries if query.startswith('INSERT INTO "_fritzfluxdb_downsampling"')]
+    assert len(published) == 1
+    assert "'disabled', 2, false, 0, '', '', 42" in published[0]
+
+
+def test_wider_profile_extends_the_managed_raw_ttl():
+    handler = make_handler(profile_name="low")
+    queries = []
+    handler._questdb = finalize_client(queries, (7, "DAY"), state_row(table_id=42), recorded=(7, 42))
+
+    assert asyncio.run(handler._finalize_questdb_downsampling("low", QUESTDB_DOWNSAMPLING_PROFILES["low"])) is True
+    assert raw_ttl_changes(queries) == ["30 DAYS"]
+
+
+def test_published_raw_window_waits_for_the_asynchronous_ttl_change():
+    handler = make_handler(profile_name="low")
+    queries = []
+    execute = finalize_exec(queries, (7, "DAY"), state_row(table_id=42), recorded=(7, 42))
+    stale_reads = 3
+
+    async def delayed(query):
+        nonlocal stale_reads
+        result = await execute(query)
+        if raw_ttl_changes(queries) and "ttlValue, ttlUnit FROM" in query and stale_reads:
+            stale_reads -= 1
+            return {"dataset": [[7, "DAY"]]}
+        return result
+
+    handler._questdb = fake_questdb(delayed)
+    assert asyncio.run(handler._finalize_questdb_downsampling("low", QUESTDB_DOWNSAMPLING_PROFILES["low"])) is True
+    assert stale_reads == 0
+    assert any("'low', 2, true, 30, '1m'" in query for query in queries if query.startswith("INSERT INTO"))
+
+
+@pytest.mark.parametrize("profile_name", ["", "medium"])
+def test_failed_ttl_change_keeps_the_schema_setup_open_for_a_retry(profile_name):
+    handler = make_handler(profile_name=profile_name)
+    queries = []
+    handler._questdb = finalize_client(queries, (0, None), None, alter_fails=True)
+
+    assert asyncio.run(handler._ensure_questdb_schema()) is False
+    assert not any('INSERT INTO "_fritzfluxdb_downsampling"' in query for query in queries)
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_credentials_rejected_by_a_retention_statement_are_a_config_error(code):
+    handler = make_handler(profile_name="")
+    execute = finalize_exec([], (0, None), None)
+
+    async def rejecting(query):
+        return status_error(code) if "SET TTL" in query else await execute(query)
+
+    handler._questdb = fake_questdb(rejecting)
+    with pytest.raises(DatabaseConfigError):
+        asyncio.run(handler._ensure_questdb_schema())
 
 
 def test_disabling_publishes_versioned_state_without_changing_ttl():
@@ -442,7 +495,7 @@ def test_disabling_publishes_versioned_state_without_changing_ttl():
         if "SELECT table_name FROM tables()" in query:
             return {"dataset": [["_fritzfluxdb_downsampling"]]}
         if "LATEST ON timestamp" in query:
-            return {"dataset": [state_row(managed=True)]}
+            return {"dataset": [state_row()]}
         return {"ddl": "OK"}
 
     handler._questdb = fake_questdb(fake_exec)
@@ -450,11 +503,10 @@ def test_disabling_publishes_versioned_state_without_changing_ttl():
     assert asyncio.run(handler._set_questdb_downsampling_state(
         enabled=False,
         profile_name="disabled",
-        raw_ttl_managed=True,
     )) is True
     assert any(
         'INSERT INTO "_fritzfluxdb_downsampling"' in query
-        and "'disabled', 2, false, 0, '', '', true" in query
+        and "'disabled', 2, false, 0, '', '', " in query
         for query in queries
     )
     assert not any("SET TTL" in query for query in queries)
@@ -467,7 +519,7 @@ def test_repeated_state_does_not_append_duplicate_row():
     async def fake_exec(query):
         queries.append(query)
         if "LATEST ON timestamp" in query:
-            return {"dataset": [state_row(managed=True)]}
+            return {"dataset": [state_row()]}
         return {"ddl": "OK"}
 
     handler._questdb = fake_questdb(fake_exec)
@@ -476,12 +528,10 @@ def test_repeated_state_does_not_append_duplicate_row():
         enabled=True,
         profile_name="medium",
         raw_retention_days=7,
-        raw_ttl_managed=True,
         rollup_interval="1m",
         rollup_view="fritzbox_AA1_metrics_rollup_1m",
     )) is True
     assert "measurement SYMBOL, profile SYMBOL, schema_version LONG" in queries[0]
-    assert not any("ADD COLUMN IF NOT EXISTS raw_ttl_managed" in query for query in queries)
     assert any("LATEST ON timestamp PARTITION BY measurement" in query for query in queries)
     assert not any(query.startswith("INSERT INTO") for query in queries)
 
@@ -493,7 +543,7 @@ def _state_with_table_id(stored_id, actual_id):
     async def fake_exec(query):
         queries.append(query)
         if "LATEST ON timestamp" in query:
-            return {"dataset": [[*state_row(managed=True)[:7], stored_id]]}
+            return {"dataset": [[*state_row()[:6], stored_id]]}
         if query.startswith("SELECT table_name, id FROM tables()"):
             return {"dataset": [["fritzbox_AA1_metrics", actual_id]]}
         return {"ddl": "OK"}
@@ -503,7 +553,6 @@ def _state_with_table_id(stored_id, actual_id):
         enabled=True,
         profile_name="medium",
         raw_retention_days=7,
-        raw_ttl_managed=True,
         rollup_interval="1m",
         rollup_view="fritzbox_AA1_metrics_rollup_1m",
     )) is True
@@ -515,34 +564,11 @@ def test_state_row_is_rewritten_with_the_id_of_a_recreated_table():
     for stored_id in (None, 10):
         inserts = _state_with_table_id(stored_id, 42)
         assert len(inserts) == 1
-        assert inserts[0].endswith("true, 42);")
+        assert inserts[0].endswith("'fritzbox_AA1_metrics_rollup_1m', 42);")
 
 
 def test_state_row_with_matching_table_id_is_not_duplicated():
     assert _state_with_table_id(42, 42) == []
-
-
-def test_owned_object_follows_configured_retention_and_unlimited_removes_ttl(caplog):
-    handler = make_handler()
-    queries = []
-
-    async def fake_exec(query):
-        queries.append(query)
-        return {"dataset": [[90, "DAY"]]}
-
-    handler._questdb = fake_questdb(fake_exec)
-
-    with caplog.at_level("WARNING"):
-        assert asyncio.run(handler._set_questdb_table_ttl("fritzbox_AA1_events", 7)) is True
-    assert 'ALTER TABLE "fritzbox_AA1_events" SET TTL 7 DAYS;' in queries
-    assert "90 DAY to 7 day(s)" in caplog.text
-
-    queries.clear()
-    assert asyncio.run(handler._set_questdb_table_ttl("fritzbox_AA1_events", 90)) is True
-    assert len(queries) == 1  # already equal: no ALTER
-
-    assert asyncio.run(handler._set_questdb_table_ttl("v", 0, materialized_view=True)) is True
-    assert queries[-1] == 'ALTER MATERIALIZED VIEW "v" SET TTL 0 HOURS;'
 
 
 def test_rollup_rejects_unclassified_numeric_only_schema():
@@ -829,40 +855,12 @@ def test_permanent_group_failure_keeps_raw_ttl_unchanged():
     assert not any('INSERT INTO "_fritzfluxdb_downsampling"' in q for q in queries)
 
 
-def _managed_check(state, table_id_result, *, id_query_fails=False):
-    handler = make_handler()
-    async def fake_exec(query):
-        if "LATEST ON timestamp" in query:
-            return {"dataset": [state] if state else []}
-        if query.startswith("SELECT table_name, id FROM tables()"):
-            if id_query_fails:
-                return RuntimeError("unreadable")
-            rows = [[handler._questdb_metrics_table, table_id_result]] if table_id_result is not None else []
-            return {"dataset": rows}
-        return {"ddl": "OK"}
-    handler._questdb = fake_questdb(fake_exec)
-    return asyncio.run(handler._questdb_raw_ttl_is_managed())
-
-
-def test_managed_ttl_flag_of_a_dropped_predecessor_table_is_not_inherited():
-    assert _managed_check(state_row(managed=True, table_id=10), 42) is False
-
-
-def test_managed_ttl_flag_counts_only_with_matching_id_and_managed_state():
-    assert _managed_check(state_row(managed=True, table_id=42), 42) is True
-    assert _managed_check(state_row(managed=False, table_id=42), 42) is False
-    assert _managed_check(state_row(managed=True, table_id=None), 42) is False
-    assert _managed_check(state_row(managed=True, table_id=42), None) is False
-    assert _managed_check(state_row(managed=True, table_id=42), 42, id_query_fails=True) is False
-    assert _managed_check(None, 42) is False
-
-
 def test_administrator_ttl_of_a_recreated_table_is_not_shortened():
     handler = make_handler()
     profile = QUESTDB_DOWNSAMPLING_PROFILES["medium"]
     queries = []
     handler._questdb = finalize_client(
-        queries, (30, "DAY"), state_row(profile="low", raw_days=30, managed=True, table_id=10))
+        queries, (30, "DAY"), state_row(profile="low", raw_days=30, table_id=10), recorded=(30, 10))
     assert asyncio.run(handler._finalize_questdb_downsampling("medium", profile)) is True
     assert not any("SET TTL" in q and "_rollup_" not in q and "_events" not in q for q in queries)
 

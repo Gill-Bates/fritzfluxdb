@@ -69,8 +69,10 @@ dependencies = [
     { name = "gillbates-github-release-checker" },
     { name = "gillbates-influxdb-client" },
     { name = "gillbates-logging" },
+    { name = "gillbates-public-ip" },
     { name = "gillbates-questdb-client" },
     { name = "gillbates-shutdown-handler" },
+    { name = "gillbates-speedtest" },
     { name = "gillbates-watchdog" },
     { name = "httpx2" },
     { name = "pydantic" },
@@ -94,8 +96,10 @@ requires-dist = [
     { name = "gillbates-github-release-checker", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.3.0" },
     { name = "gillbates-influxdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Finfluxdb-client&rev=gillbates-influxdb-client-v0.17.0" },
     { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.0" },
+    { name = "gillbates-public-ip", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fpublic-ip&rev=gillbates-public-ip-v0.14.0" },
     { name = "gillbates-questdb-client", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.1" },
     { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.15.1" },
+    { name = "gillbates-speedtest", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fspeedtest&rev=gillbates-speedtest-v0.16.0" },
     { name = "gillbates-watchdog", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fwatchdog&rev=gillbates-watchdog-v0.1.0" },
     { name = "httpx2", specifier = "==2.18.1" },
     { name = "pydantic", specifier = "==2.14.4" },
@@ -137,6 +141,11 @@ version = "0.17.0"
 source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 
 [[package]]
+name = "gillbates-public-ip"
+version = "0.14.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fpublic-ip&rev=gillbates-public-ip-v0.14.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
+
+[[package]]
 name = "gillbates-questdb-client"
 version = "0.21.1"
 source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fquestdb-client&rev=gillbates-questdb-client-v0.21.1#aca750a39997d313a4950cd543b8e308643732b8" }
@@ -148,6 +157,11 @@ dependencies = [
 name = "gillbates-shutdown-handler"
 version = "0.15.1"
 source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.15.1#f4aa6cf3d6728d1c653eb32811fd264cd47c397a" }
+
+[[package]]
+name = "gillbates-speedtest"
+version = "0.16.0"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fspeedtest&rev=gillbates-speedtest-v0.16.0#2c868aad2182604f62067aa24b7c1756f6b24e28" }
 
 [[package]]
 name = "gillbates-watchdog"
