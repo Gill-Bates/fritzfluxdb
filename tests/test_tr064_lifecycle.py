@@ -7,7 +7,9 @@
 
 """Session lifecycle: generation, controlled close, lazy SCPD loading, secrets, concurrency."""
 
+import asyncio
 import configparser
+import gc
 import logging
 import pickle
 import threading
@@ -167,6 +169,74 @@ def test_shutdown_drain_is_bounded_by_the_existing_timeout():
     release.set()
     blocked.join(WAIT)
     assert not blocked.is_alive()
+
+
+@pytest.mark.parametrize("interruption", ["timeout", "second_cancel"])
+@pytest.mark.parametrize("late_outcome", ["error", "cancel", "cancelled_error"])
+def test_abandoned_drain_observes_the_late_outcome(caplog, interruption, late_outcome):
+    caplog.set_level(logging.DEBUG)
+    loop_reports: list[str] = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: loop_reports.append(context["message"]))
+        pending = loop.create_future()
+        timeout = 0 if interruption == "timeout" else WAIT
+        drain = asyncio.create_task(FritzBoxHandler._drain_pending_queries(pending, timeout))
+        if interruption == "second_cancel":
+            await asyncio.sleep(0)
+            drain.cancel()
+        await drain
+        # The drain must not cancel work that is still running in a thread.
+        assert not pending.done()
+        if late_outcome == "error":
+            pending.set_exception(RuntimeError("secret response body"))
+        elif late_outcome == "cancelled_error":
+            # gather reports a cancelled child as an exception, not as its own cancelled state.
+            pending.set_exception(asyncio.CancelledError())
+        else:
+            pending.cancel()
+        await asyncio.sleep(0)
+        del pending, drain
+        gc.collect()
+        await asyncio.sleep(0)
+
+    asyncio.run(scenario())
+
+    assert loop_reports == []
+    assert "secret response body" not in caplog.text
+    expected = {
+        "error": "drain ended: RuntimeError",
+        "cancel": "cancelled after the shutdown drain ended",
+        "cancelled_error": "cancelled after the shutdown drain ended",
+    }[late_outcome]
+    assert expected in caplog.text
+
+
+def test_abandoned_drain_accepts_a_cancelled_gather_child(caplog):
+    caplog.set_level(logging.DEBUG)
+    loop_reports: list[str] = []
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: loop_reports.append(context["message"]))
+        child = loop.create_future()
+        pending = asyncio.gather(child)
+        await FritzBoxHandler._drain_pending_queries(pending, 0.01)
+        assert not child.done()
+        caplog.clear()
+        child.cancel()
+        # wait() leaves the exception unretrieved, so only the drain's callback can observe it.
+        done, _ = await asyncio.wait([pending], timeout=WAIT)
+        assert done and not pending.cancelled()
+        del pending, child, done
+        gc.collect()
+
+    asyncio.run(scenario())
+
+    assert loop_reports == []
+    assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
+    assert "cancelled after the shutdown drain ended" in caplog.text
 
 
 def test_scpd_loaded_once_under_contention():

@@ -13,6 +13,26 @@ from app.utils.log import get_logger
 
 log = get_logger()
 
+_PARSE_ERRORS = {
+    configparser.MissingSectionHeaderError: "File contains no section headers",
+    configparser.ParsingError: "Source contains parsing errors",
+    configparser.DuplicateSectionError: "Duplicate section",
+    configparser.DuplicateOptionError: "Duplicate option",
+}
+
+
+def _describe_error(error: Exception) -> str:
+    # Parser and codec messages quote the file, which holds credentials.
+    if isinstance(error, OSError):
+        return str(error)
+    if isinstance(error, UnicodeDecodeError):
+        position = f"decoder byte offset {error.start}"
+        return f"'{error.encoding}' codec cannot decode the file at {position}: {error.reason}"
+    reason = _PARSE_ERRORS.get(type(error), type(error).__name__)
+    numbers = [number for number, _ in getattr(error, "errors", [])] or [getattr(error, "lineno", None)]
+    lines = ", ".join(str(number) for number in numbers if number is not None)
+    return f"{reason} (line {lines})" if lines else reason
+
 
 def import_config(filenames: list | None, default_config_file: str | None = None):
     """
@@ -67,7 +87,7 @@ def import_config(filenames: list | None, default_config_file: str | None = None
             with open(filename, encoding="utf-8") as source:
                 config.read_file(source, source=filename)
         except (OSError, UnicodeError, configparser.Error) as e:
-            do_error_exit(f'Config Error in "{filename}": {e}')
+            do_error_exit(f'Config Error in "{filename}": {_describe_error(e)}')
 
     log.info("Done reading config files")
 

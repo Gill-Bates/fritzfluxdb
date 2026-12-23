@@ -280,7 +280,26 @@ class FritzBoxHandlerBase:
         except asyncio.CancelledError:
             log.debug("Shutdown drain of in-flight Fritz!Box requests was interrupted")
         except Exception as exc:  # noqa: BLE001 - a failing request must not break shutdown
-            log.debug("In-flight Fritz!Box request failed during shutdown: %s", exc)
+            log.debug("In-flight Fritz!Box request failed during shutdown: %s", type(exc).__name__)
+            if pending.done():
+                return
+        else:
+            return
+        # The shield leaves pending running; unobserved late failures would reach the loop's handler.
+        pending.add_done_callback(FritzBoxHandlerBase._report_late_result)
+
+    @staticmethod
+    def _report_late_result(pending) -> None:
+        # gather stores a cancelled child as an exception instead of cancelling itself.
+        if pending.cancelled() or isinstance(pending.exception(), asyncio.CancelledError):
+            log.debug("In-flight Fritz!Box request was cancelled after the shutdown drain ended")
+            return
+        error = pending.exception()
+        if error is not None:
+            # Type only: the message may quote a response body.
+            log.warning(
+                "In-flight Fritz!Box request failed after the shutdown drain ended: %s", type(error).__name__
+            )
 
     async def task_loop(self, queue):
         service_query_limit = asyncio.Semaphore(4)

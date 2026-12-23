@@ -43,16 +43,29 @@ def test_file_that_cannot_be_opened_after_the_checks_is_an_error(tmp_path, monke
     assert "denied after the check" in capsys.readouterr().err
 
 
+SECRET = "DUMMY-CONFIG-CREDENTIAL-781"
+
+
 @pytest.mark.parametrize(
     ("content", "expected"),
-    [(b"[s]\nkey = \xff\xfe\n", "codec"), (b"no section header\n", "no section header")],
+    [
+        (f"password = {SECRET}\n", ["no section headers", "(line 1)"]),
+        (f"[s]\n{SECRET}\n[t]\n= {SECRET}\n", ["parsing errors", "(line 2, 4)"]),
+        (f"[{SECRET}]\n[{SECRET}]\n", ["Duplicate section", "(line 2)"]),
+        (f"[s]\n{SECRET} = a\n{SECRET} = b\n", ["Duplicate option", "(line 3)"]),
+        (f"[s]\npassword = {SECRET}\udcff\n", ["codec", "decoder byte offset 42", "invalid start byte"]),
+    ],
 )
-def test_invalid_encoding_and_invalid_ini_are_errors(tmp_path, capsys, content, expected):
+def test_broken_config_file_is_reported_without_its_content(tmp_path, capsys, content, expected):
     path = tmp_path / "broken.ini"
-    path.write_bytes(content)
+    path.write_bytes(content.encode("utf-8", "surrogateescape"))
 
     with pytest.raises(SystemExit) as error:
         import_config([str(path)])
 
     assert error.value.code == 78
-    assert expected in capsys.readouterr().err
+    captured = capsys.readouterr()
+    output = captured.out + captured.err
+    assert all(text in output for text in [str(path), *expected])
+    assert SECRET.lower() not in output.lower()
+    assert "0xff" not in output
