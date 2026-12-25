@@ -12,7 +12,7 @@ docker compose -f docker/docker-compose.questdb.yml logs --tail=200 fritzfluxdb
 | --- | --- | --- |
 | Running, `unhealthy`, log says `permanent configuration error` | The daemon exited with status `78`; the watchdog is [parked](../configuration/watchdog.md#parked-state-after-a-configuration-error). The log line above names the offending option, or a configuration file that cannot be read; see [Validation](../configuration/environment.md#validation). | Fix `.env`, then `docker compose restart fritzfluxdb`. |
 | Log says `rejected the configured credentials`, `not found`, or `TR-064 access is disabled` | Startup preflight: the FRITZ!Box or database rejected the credentials, the InfluxDB database, organization or bucket is missing, or TR-064 is switched off. See [Startup preflight](../configuration/data-model.md#startup-preflight). | Correct the setting (during operation, the FRITZ!Box rejections apply after 3 consecutive rejected login attempts, also when the password was changed and every TR-064 action answers `401`; a `401` on only some actions, or on all of them while the login is accepted, means the user lacks the right for them and never stops the daemon), or enable **Home Network > Network > Network Settings > Allow access for applications** in the FRITZ!Box, then restart the container. |
-| Running, `unhealthy`, log says `is degraded` | A background task keeps crashing or hanging; the traceback is in the log lines above. See [In-process supervision](../configuration/watchdog.md#in-process-supervision). | Fix the cause named in the traceback; the task is retried every 5 minutes and the container turns healthy after it recovers. |
+| Running, `unhealthy`, log says `is degraded` | A background task keeps crashing or hanging; the log names its cause. See [In-process supervision](../configuration/watchdog.md#in-process-supervision). | Fix the reported cause; degraded tasks retry every 5 minutes, but a task that cannot be cancelled must end before its restart. The container turns healthy after recovery. |
 | Exits after repeated restarts, with the status of the last daemon failure (usually `1`) | The daemon failed `WATCHDOG_MAX_RESTARTS` times in a row. | Read the last error in the log and fix its cause. |
 
 ## No measurements arrive
@@ -34,6 +34,9 @@ failures of the same service, one `WARNING` names the service and the last error
 every 5 minutes while the failure persists. When the service answers again, a single `INFO` line
 reports the recovery. HTTP status errors, rejected credentials, oversized responses, and parser
 errors are not transient and keep being logged as errors.
+
+During shutdown, the daemon waits for in-flight requests only within its drain deadline. A request
+that fails later is reported by exception type without printing its response contents.
 
 ## Repeated backend warnings
 

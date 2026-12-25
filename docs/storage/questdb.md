@@ -211,7 +211,7 @@ services written in the same second.
 | Row identity | `timestamp`, `box`, `log_type`, `uid` (hash of the message or call row) | Measurement, tags and timestamp; no `uid` tag, because it would make the series cardinality unbounded |
 | Same-second entries | Separated by `uid` | Separated by a deterministic sub-second offset derived from the `uid`; written with `precision=ns` |
 | Metrics write precision | `s` | `ns` |
-| Retention | `QUESTDB_DATA_RETENTION_DAYS` (follows the setting); never downsampled | Retention of the database |
+| Retention | `QUESTDB_DATA_RETENTION_DAYS` for application-managed TTLs; existing unowned TTLs are kept; never downsampled | Retention of the database |
 
 Every poll sends the full log and call list again; the database discards the repeats, so the cost
 is network and write load, not storage.
@@ -229,4 +229,3 @@ is network and write load, not storage.
 Logs and call logs follow the retention above. Current snapshots and state histories stay in the
 metrics table and are never downsampled, so their history ends with the raw window: `high` leaves
 one day of them regardless of the rollup retention.
-

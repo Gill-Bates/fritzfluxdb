@@ -15,6 +15,7 @@ Lightweight daemon that collects metrics from your FRITZ!Box and pushes them int
 | --- | --- |
 | Backends | InfluxDB v1, InfluxDB v2, QuestDB 10+ (recommended; optional server-side downsampling) |
 | Data | TR-064 and Lua services, home automation, call list, router log, VPN, network hosts, system statistics |
+| Line monitoring | Public IPv4/IPv6 changes and speedtests; the image includes `librespeed-cli` |
 | Container | Multi-arch (`amd64`/`arm64`), non-root, Tini as PID 1, restart watchdog, buffer flush on shutdown, `fritzflux-cli` for QuestDB checks and cleanup |
 | Dashboards | System, call log and router log dashboards for every backend, plus home automation for InfluxDB v2 and QuestDB, in [`utils/grafana/`](https://github.com/Gill-Bates/fritzfluxdb/tree/main/utils/grafana) |
 
@@ -65,7 +66,7 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    # The daemon only writes its PID file to /tmp.
+    # PID, health and speedtest coordination files stay in writable /tmp.
     read_only: true
     tmpfs:
       - /tmp
@@ -89,6 +90,11 @@ docker compose up -d
 > **Version 2.0.0 starts with fresh database schemas.** Use a new QuestDB instance, InfluxDB
 > database or bucket; nothing is migrated and existing data is not touched. Home-automation devices
 > are identified by their AIN in the `id` tag, and `name` stays a display tag.
+
+Public IP lookups and speedtests are enabled by default. Speedtests consume line bandwidth; set
+`SPEEDTEST_ENABLED=false` or `PUBLIC_IP_ENABLED=false` in `.env` to disable either feature.
+The system dashboards include the latest run and seven days of speedtest history; re-import them
+after upgrading. See [Public IP and speedtest](https://gill-bates.github.io/fritzfluxdb/configuration/data-model/#public-ip-and-speedtest).
 
 The Compose file starts QuestDB together with fritzfluxdb. For InfluxDB, omit the `questdb` service
 and set `DB_TYPE=influxdb_v2` (or `influxdb_v1`) plus the `INFLUXDB_*` settings; an existing InfluxDB

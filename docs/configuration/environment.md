@@ -98,6 +98,9 @@ exit status `78` instead of falling back to a default, so a typo cannot go unnot
 - a `--config` file that is missing, unreadable, or not valid INI
 - a missing mandatory field for the selected backend
 
+INI parsing and UTF-8 errors identify the file and the available line or byte position without
+printing its contents. Correct the indicated file locally; do not share credentials with reports.
+
 Accepted boolean spellings are `true`/`false`, `t`/`f`, `1`/`0`, `yes`/`no`, and `on`/`off`.
 
 ## Security rules

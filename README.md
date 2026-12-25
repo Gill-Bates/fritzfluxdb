@@ -40,6 +40,7 @@
 | --- | --- |
 | Backends | InfluxDB v1, InfluxDB v2, QuestDB 10+ (recommended; optional server-side downsampling) |
 | Data | TR-064 and Lua services, home automation, call list, router log, VPN, network hosts, system statistics |
+| Line monitoring | Public IPv4/IPv6 changes and speedtests after startup, WAN recovery and at a configurable interval |
 | Container | Multi-arch (`amd64`/`arm64`), non-root, Tini as PID 1, restart watchdog, buffer flush on shutdown, `fritzflux-cli` for QuestDB checks and cleanup |
 | Dashboards | System, call log and router log dashboards for every backend, plus home automation for InfluxDB v2 and QuestDB, in `utils/grafana/` |
 
@@ -53,6 +54,9 @@
 > database or bucket; nothing is migrated and existing data is not touched. Home-automation devices
 > are identified by their AIN in the `id` tag, and `name` stays a display tag.
 
+Public IP lookups and speedtests are enabled by default. Speedtests consume line bandwidth; set
+`SPEEDTEST_ENABLED=false` or `PUBLIC_IP_ENABLED=false` in `.env` to disable either feature.
+See [Public IP and speedtest](https://gill-bates.github.io/fritzfluxdb/configuration/data-model/#public-ip-and-speedtest).
 
 ```bash
 test -e .env || cat .env.example .env.questdb.example > .env

@@ -1,20 +1,23 @@
 ## [v2.1.1] - 2026-xx-xx
 
-- ``New`` Changes of the public IPv4 and IPv6 address are logged and stored in the database. The lookup contacts public echo services; set `PUBLIC_IP_ENABLED=false` to turn it off.
-- ``New`` A speedtest runs after start, after every WAN interruption and at least every 24 hours, and stores its results in the database. It uses bandwidth on your line; set `SPEEDTEST_ENABLED=false` to turn it off.
-- ``New`` The system dashboards have a Speedtest section with the last run and the 7-day history of bandwidth and latency. Re-import them from `utils/grafana/` to get it.
-- ``Changed`` Repeated FRITZ!Box connection errors are logged at `WARNING` instead of `ERROR` and no longer show a count of suppressed messages. Adjust log alerts that match on `ERROR`.
-- ``Changed`` `fritzflux-cli doctor` stops with exit code `78` when the QuestDB version cannot be read, as the daemon already does, and shows only the version number.
-- ``Changed`` The startup banner shows the build date on its own line.
-- ``Changed`` QuestDB: the raw table now also follows a changed `QUESTDB_DATA_RETENTION_DAYS` if fritzfluxdb set its TTL, and returns to that value when downsampling is turned off. A shorter value deletes older partitions.
-- ``Changed`` QuestDB: a TTL that an earlier release set on the events table, or on the raw table without downsampling, is kept as if you had set it. Remove it once to let the table follow the setting again, see the QuestDB documentation.
-- ``Fix`` QuestDB: changing to a downsampling profile with a longer raw window now extends the raw data retention.
-- ``Fix`` FRITZ!Box login: passwords with characters outside Latin-1 (for example `€`) now work with the older MD5 login.
-- ``Fix`` A FRITZ!Box web request that hangs on a reused connection is now ended by the request deadline.
-- ``Fix`` QuestDB: all server errors (HTTP 5xx) are now retried as temporary failures and respect the wait time the server asks for.
-- ``Fix`` InfluxDB: a measurement with a backslash inside a tag name is written instead of dropped.
-- ``Fix`` The log no longer announces further restarts for a background task that is stuck and cannot be restarted.
-- ``Security`` Home automation responses are checked for forbidden or excessive XML before they are processed, and FRITZ!Box login challenges are validated more strictly.
+### New
+- Record public IPv4/IPv6 address changes at startup and after WAN reconnects or address changes reported by the FRITZ!Box. The lookup contacts public echo services; set `PUBLIC_IP_ENABLED=false` to disable it.
+- Measure download, upload, ping and jitter 30 seconds after startup or WAN recovery, and at least every 24 hours while the line is up. Speedtests consume bandwidth; configure them with `SPEEDTEST_ENABLED` and `SPEEDTEST_MAX_INTERVAL_HOURS`.
+- View the latest speedtest and seven days of bandwidth and latency history in the system dashboards for all three backends. Re-import the JSON files from `utils/grafana/`.
+
+### Changed
+- Repeated FRITZ!Box transport failures use rate-limited `WARNING` messages instead of `ERROR`. Adjust log alerts that match on `ERROR`.
+- `QUESTDB_DATA_RETENTION_DAYS` also manages raw tables without downsampling and event tables. Existing TTLs that cannot be identified as application-managed remain unchanged; clear such a TTL in QuestDB once to let the setting apply.
+- `fritzflux-cli doctor` exits with status `78` when the QuestDB version is unsupported or cannot be read.
+
+### Fix
+- Parallel FRITZ!Box queries, reconnects and shutdown no longer race over the TR-064 connection; responses from replaced connections are discarded. Lua requests also enforce their overall timeout on fresh connections.
+- In-flight FRITZ!Box requests finishing after an interrupted or timed-out shutdown drain no longer produce unhandled task errors; late failures are reported safely.
+- A stuck background task that cannot be cancelled is not restarted until it ends, avoiding overlapping workers and misleading restart announcements.
+
+### Security
+- Invalid INI and UTF-8 configuration files no longer expose configuration contents or credentials in error messages. Errors still identify the file and the available line or byte position.
+- Smart-home XML responses are checked for forbidden declarations and excessive size, depth or element counts before processing.
 
 <details markdown="1">
 <summary>Previous versions...</summary>
